@@ -1,6 +1,6 @@
-# How Dog Bot works
+# How Leashbot works
 
-> The bot is being turned into an all-round animal-catching bot. Dogs are still the only animal for now, but the code is ready for more (see *Rarity tiers and species* below).
+> Leashbot used to be called Dog Bot. It's being turned into an all-round animal-catching bot. Dogs are still the only animal for now, but the code is ready for more (see *Rarity tiers and species* below).
 
 This page explains the code and the hosting setup. It's for anyone (including future you) who wants to understand or change the bot.
 
@@ -14,7 +14,7 @@ This page explains the code and the hosting setup. It's for anyone (including fu
 | Piece | What it is | What it does for us |
 |---|---|---|
 | **Discord Developer Portal** | Where the bot's identity lives | Holds the bot's name, token, invite permissions and intents |
-| **GitHub** (`the1er/Dogbot`) | Online storage for code, with full history | Every change is a *commit*, so we can see what changed and go back. Railway watches it for updates. |
+| **GitHub** (`the1er/leashbot`, formerly `the1er/Dogbot`) | Online storage for code, with full history | Every change is a *commit*, so we can see what changed and go back. Railway watches it for updates. |
 | **Railway** | A computer in the cloud | Builds the bot from the `Dockerfile`, runs it 24/7, restarts it if it crashes, and redeploys on every push to `main` |
 | **Railway Volume** (`/data`) | A disk attached to the Railway server | Keeps `dogbot.db`, so catches survive restarts and updates |
 
@@ -47,7 +47,7 @@ The file is split into sections, top to bottom:
    | `DEV_GUILD_ID` | empty | If set, slash commands sync instantly to this one server |
    | `MIN_SPAWN_SECONDS` / `MAX_SPAWN_SECONDS` | 120 / 600 | Random wait between spawns |
    | `CATCH_WORD` | `woof` | What players type to catch a **dog** (other species set their own word in `SPECIES_LIST`) |
-   | `DB_PATH` | `dogbot.db` (`/data/dogbot.db` in Docker) | Where the database file lives |
+   | `DB_PATH` | `dogbot.db` (`/data/dogbot.db` in Docker) | Where the database file lives. It's still called `dogbot.db` on purpose: a new file name would mean an empty database. |
 
 2. **Rarity tiers and species.** The bot isn't dog-only anymore. Every animal is a *species*, and they all share the same 9 rarity **tiers**:
 
@@ -82,7 +82,7 @@ The file is split into sections, top to bottom:
    - Older databases (from before species existed) are upgraded automatically on startup: the bot adds the `species` column and marks every existing catch as a dog. Nobody loses anything.
    - `player_stats` stores each player's fastest catch time
 
-4. **The bot** (`DogBot` class):
+4. **The bot** (`LeashBot` class):
    - **`spawn_loop`** runs every 15 seconds. For each configured channel with no dog waiting, it checks whether that channel's random timer has run out, then calls `spawn_dog`.
    - **`spawn_animal`** picks a species and a rarity, grabs a photo (for dogs: a random one from the free [dog.ceo](https://dog.ceo/dog-api/) API), and posts the "A wild … appeared!" card.
    - **`on_message`** runs whenever someone types the waiting animal's catch word (`woof` for a dog). The animal is removed from the waiting list immediately, so only the first person wins. The catch is saved, the card changes to "caught by X in 3.21s", and the next spawn is scheduled.
@@ -95,11 +95,10 @@ The file is split into sections, top to bottom:
    | `/setup [channel]` | Manage Server | Start spawning in a channel (the first animal arrives in 10–30s) |
    | `/stop` | Manage Server | Stop spawning in this server |
    | `/forcespawn [species] [tier]` | Manage Server | Spawn an animal right now; both options are optional |
-   | `/kennel [user]` | Everyone | Your collection grouped by species, with points and fastest catch |
+   | `/collection [user]` | Everyone | Your collection grouped by species, with points and fastest catch |
    | `/leaderboard` | Everyone | Top 10 by points (all species together) |
-   | `/dogdex` | Everyone | Every species and rarity, with chances and catch words |
+   | `/dex` | Everyone | Every species and rarity, with chances and catch words |
 
-   `/kennel` and `/dogdex` keep their old names for now. They'll be renamed (e.g. `/collection` and `/dex`) once the bot gets its new name.
 
 ## Discord settings the bot needs
 - **Installation:** Guild Install only

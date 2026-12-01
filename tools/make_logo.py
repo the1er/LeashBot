@@ -1,4 +1,4 @@
-"""Generates the pixel-art Dog Bot logo. Edit the grid below and rerun:  py tools/make_logo.py"""
+"""Generates the pixel-art Leashbot logo. Edit the grid below and rerun:  py tools/make_logo.py"""
 from PIL import Image, ImageDraw
 
 # Left half of the dog (16 columns); it gets mirrored to make the right half.

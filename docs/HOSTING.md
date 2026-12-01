@@ -1,16 +1,16 @@
 # Hosting & development
 
 ## Running on Railway (production)
-The bot is deployed from GitHub repo `the1er/Dogbot`, branch `main`.
+The bot is deployed from GitHub repo `the1er/leashbot` (formerly `the1er/Dogbot`), branch `main`.
 
 **Setup** (already done once):
-1. Railway → New Project → Deploy from GitHub repo → `Dogbot`. Railway finds the `Dockerfile` by itself.
+1. Railway → New Project → Deploy from GitHub repo → `leashbot`. Railway finds the `Dockerfile` by itself.
 2. **Variables:** `DISCORD_TOKEN` = the token only (no `DISCORD_TOKEN=` prefix, no quotes).
 3. **Volume:** mount path `/data`. This is where `dogbot.db` lives.
 
 **Updating:** push to `main`, and Railway rebuilds and restarts within about a minute. Nothing else is needed.
 
-**Checking on it:** Railway → Dogbot → Deployments → *View logs*. A healthy start ends with `Logged in as …`.
+**Checking on it:** Railway → your bot's service → Deployments → *View logs*. A healthy start ends with `Logged in as …`.
 
 ## Running on your PC (testing)
 Windows, Python 3.13+ (start it with `py`):
@@ -20,7 +20,7 @@ py bot.py
 ```
 Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 
-⚠️ **Never run the PC copy and the Railway copy with the same token at the same time.** Every dog would spawn and be caught twice. For local testing, ideally create a second "test bot" application in the Developer Portal with its own token and a private test server.
+⚠️ **Never run the PC copy and the Railway copy with the same token at the same time.** Every animal would spawn and be caught twice. For local testing, ideally create a second "test bot" application in the Developer Portal with its own token and a private test server.
 
 ## Troubleshooting
 
@@ -33,5 +33,7 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | `DISCORD_TOKEN is missing` | The variable isn't set | Add `DISCORD_TOKEN` in Railway Variables / `.env` |
 | Railway: *"The Dockerfile failed validation"* | Railway doesn't allow `VOLUME` in a Dockerfile | Don't use `VOLUME`; use a Railway Volume at `/data` |
 | Slash commands don't show up | Global commands take time to appear the first time | Wait a few minutes / press Ctrl+R in Discord, or set `DEV_GUILD_ID` |
-| Kennels reset after an update | No Railway Volume is attached | Add a Volume at `/data` |
+| Collections reset after an update | No Railway Volume is attached | Add a Volume at `/data` |
+| Railway stops deploying after the GitHub repo was renamed | Railway lost track of the repo | Railway → service → Settings → Source: reconnect it to `the1er/leashbot` |
+| `/kennel` or `/dogdex` still show up, or say *"Unknown command"* | Discord remembers the old command names for a while | Use `/collection` and `/dex`. Press Ctrl+R in Discord; the old ones disappear by themselves. |
 | `PyNaCl is not installed` / `davey is not installed` warnings | Voice libraries aren't installed | Harmless. Ignore them, since the bot doesn't use voice. |

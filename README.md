@@ -1,6 +1,8 @@
-# 🐶 Dog Bot
+# 🐾 Leashbot
 
-Wild dogs show up in a channel of your Discord server. The first person to type `woof` catches the dog. Rarer dogs are worth more points.
+Wild animals show up in a channel of your Discord server. The first person to type the animal's catch word (`woof` for a dog) catches it. Rarer animals are worth more points.
+
+*Leashbot used to be called Dog Bot.*
 
 📚 **Docs:** [How it works](docs/HOW-IT-WORKS.md) · [Hosting & troubleshooting](docs/HOSTING.md) · [Changelog](CHANGELOG.md)
 
@@ -10,9 +12,9 @@ Wild dogs show up in a channel of your Discord server. The first person to type 
 | `/setup [channel]` | Makes dogs start spawning in a channel (admins only) |
 | `/stop` | Stops spawning in this server (admins only) |
 | `/forcespawn [species] [tier]` | Spawns an animal right away (admins only, useful for testing) |
-| `/kennel [user]` | Shows the animals you or someone else caught |
+| `/collection [user]` | Shows the animals you or someone else caught |
 | `/leaderboard` | Shows the top 10 catchers in this server |
-| `/dogdex` | Lists every animal and rarity with its spawn chance |
+| `/dex` | Lists every animal and rarity with its spawn chance |
 
 More animals than dogs are on the way: each animal is a "species" with its own catch word. See [How it works](docs/HOW-IT-WORKS.md) for how to add one.
 
@@ -42,7 +44,7 @@ To make slash commands show up instantly while you test, set `DEV_GUILD_ID` in `
 In Discord, run `/setup`, then `/forcespawn`, and type `woof`.
 
 ## 3. Host it 24/7
-The bot keeps its data in a SQLite file (`dogbot.db`). Whatever host you pick needs **persistent storage**. Otherwise everyone's kennels get wiped on every redeploy.
+The bot keeps its data in a SQLite file (`dogbot.db`). Whatever host you pick needs **persistent storage**. Otherwise everyone's collections get wiped on every redeploy.
 
 | Option | Cost | Notes |
 |---|---|---|
@@ -53,8 +55,8 @@ The bot keeps its data in a SQLite file (`dogbot.db`). Whatever host you pick ne
 
 **On a VPS (Ubuntu)**, with Docker:
 ```bash
-docker build -t dogbot .
-docker run -d --name dogbot --restart unless-stopped --env-file .env -v dogbot-data:/data dogbot
+docker build -t leashbot .
+docker run -d --name leashbot --restart unless-stopped --env-file .env -v leashbot-data:/data leashbot
 ```
 
 ## Ideas for next features

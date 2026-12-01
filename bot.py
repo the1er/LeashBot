@@ -1,5 +1,5 @@
 """
-Dog Bot - a Discord bot where wild animals spawn in a channel and players race to catch them.
+Leashbot - a Discord bot where wild animals spawn in a channel and players race to catch them.
 
 Every animal type (dog, cat, ...) is a "species" in the SPECIES list below, with its own
 catch word ("woof" for dogs). Type the catch word when an animal appears to catch it.
@@ -23,13 +23,13 @@ load_dotenv()
 TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip().strip('"').strip("'").strip()
 if TOKEN.startswith("DISCORD_TOKEN="):  # pasted the whole line as the value
     TOKEN = TOKEN.split("=", 1)[1].strip().strip('"').strip("'")
-DB_PATH = os.getenv("DB_PATH", "dogbot.db")
+DB_PATH = os.getenv("DB_PATH", "dogbot.db")  # old name kept on purpose: renaming it would start an empty database
 MIN_SPAWN_SECONDS = int(os.getenv("MIN_SPAWN_SECONDS", "120"))
 MAX_SPAWN_SECONDS = int(os.getenv("MAX_SPAWN_SECONDS", "600"))
 DEV_GUILD_ID = os.getenv("DEV_GUILD_ID")  # optional: makes slash commands appear instantly in one server
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-log = logging.getLogger("dogbot")
+log = logging.getLogger("leashbot")
 
 
 # --------------------------------------------------------------------------- #
@@ -233,7 +233,7 @@ class ActiveSpawn:
     message: discord.Message
 
 
-class DogBot(commands.Bot):
+class LeashBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
         intents.message_content = True  # needed to read "woof" (enable it in the Developer Portal!)
@@ -351,7 +351,7 @@ class DogBot(commands.Bot):
         await self.process_commands(message)
 
 
-bot = DogBot()
+bot = LeashBot()
 
 
 # --------------------------------------------------------------------------- #
@@ -404,9 +404,9 @@ async def forcespawn_cmd(
     await bot.spawn_animal(interaction.channel, rarity)
 
 
-@bot.tree.command(name="kennel", description="See the animals you (or someone else) caught")
+@bot.tree.command(name="collection", description="See the animals you (or someone else) caught")
 @app_commands.guild_only()
-async def kennel_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
+async def collection_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
     user = user or interaction.user
     caught = bot.db.collection(interaction.guild_id, user.id)
     if not caught:
@@ -446,8 +446,8 @@ async def leaderboard_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
-@bot.tree.command(name="dogdex", description="Every animal and rarity, with spawn chances")
-async def dogdex_cmd(interaction: discord.Interaction):
+@bot.tree.command(name="dex", description="Every animal and rarity, with spawn chances")
+async def dex_cmd(interaction: discord.Interaction):
     embed = discord.Embed(title="📖 Dex", color=0x795548)
     for s in SPECIES_LIST:
         lines = [

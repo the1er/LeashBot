@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-01: renamed to Leashbot
+- The bot is now called **Leashbot**, and the GitHub repo is `the1er/leashbot` (it used to be `the1er/Dogbot`; GitHub redirects the old link)
+- `/kennel` is now `/collection`, and `/dogdex` is now `/dex`
+- The database file is still `dogbot.db` on purpose, so nobody's catches are lost
+- Added troubleshooting for Railway after a repo rename, and for old command names that still show in Discord
+
 ## 2026-12-01: ready for more animals than dogs
 **Bot**
 - Animals are now "species" defined in `SPECIES_LIST` in `bot.py`. Each species has its own catch word and its own names for the 9 rarity tiers. Dogs are still the only species, and work exactly as before.
