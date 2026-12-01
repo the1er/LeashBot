@@ -30,6 +30,8 @@ The **token is never on GitHub**. It lives in Railway's *Variables* and in your 
 | `.gitignore` | Keeps `.env`, the database and other junk out of Git |
 | `README.md` | Quick start: commands, Discord setup, running it |
 | `docs/` | These docs |
+| `assets/logo.png` | The bot's pixel-art profile picture |
+| `tools/make_logo.py` | Generates the logo from a pixel grid. Edit the grid or colours, then run `py -m pip install pillow` and `py tools/make_logo.py`. |
 | `CHANGELOG.md` | What changed, and when |
 
 ## Inside `bot.py`
