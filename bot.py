@@ -19,7 +19,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-TOKEN = os.getenv("DISCORD_TOKEN")
+TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip().strip('"').strip("'").strip()
+if TOKEN.startswith("DISCORD_TOKEN="):  # pasted the whole line as the value
+    TOKEN = TOKEN.split("=", 1)[1].strip().strip('"').strip("'")
 DB_PATH = os.getenv("DB_PATH", "dogbot.db")
 MIN_SPAWN_SECONDS = int(os.getenv("MIN_SPAWN_SECONDS", "120"))
 MAX_SPAWN_SECONDS = int(os.getenv("MAX_SPAWN_SECONDS", "600"))
