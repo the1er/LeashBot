@@ -2,6 +2,8 @@
 
 Wild dogs show up in a channel of your Discord server. The first person to type `woof` catches the dog. Rarer dogs are worth more points.
 
+📚 **Docs:** [How it works](docs/HOW-IT-WORKS.md) · [Hosting & troubleshooting](docs/HOSTING.md) · [Changelog](CHANGELOG.md)
+
 ## Commands
 | Command | What it does |
 |---|---|
@@ -43,7 +45,7 @@ The bot keeps its data in a SQLite file (`dogbot.db`). Whatever host you pick ne
 | Option | Cost | Notes |
 |---|---|---|
 | **Oracle Cloud Free Tier** VPS | Free | Always-free VM. Setup takes a bit more effort, but it's the best free choice. |
-| **Railway** / **Fly.io** | ~$5/mo | Push to GitHub and it deploys. Uses the included `Dockerfile`. Attach a volume at `/data`. |
+| **Railway** / **Fly.io** | ~$5/mo | Push to GitHub and it deploys. Uses the included `Dockerfile`. Attach a volume at `/data`. **This is what we use.** See [docs/HOSTING.md](docs/HOSTING.md). |
 | **Discord bot hosts** (PebbleHost, Sparked, etc.) | ~$1–3/mo | Upload the files, set the start command to `python bot.py`. |
 | Raspberry Pi / old PC at home | Free | Runs fine as long as it stays on. |
 
