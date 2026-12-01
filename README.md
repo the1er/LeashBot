@@ -9,10 +9,12 @@ Wild dogs show up in a channel of your Discord server. The first person to type 
 |---|---|
 | `/setup [channel]` | Makes dogs start spawning in a channel (admins only) |
 | `/stop` | Stops spawning in this server (admins only) |
-| `/forcespawn [rarity]` | Spawns a dog right away (admins only, useful for testing) |
-| `/kennel [user]` | Shows the dogs you or someone else caught |
+| `/forcespawn [species] [tier]` | Spawns an animal right away (admins only, useful for testing) |
+| `/kennel [user]` | Shows the animals you or someone else caught |
 | `/leaderboard` | Shows the top 10 catchers in this server |
-| `/dogdex` | Lists every rarity with its spawn chance |
+| `/dogdex` | Lists every animal and rarity with its spawn chance |
+
+More animals than dogs are on the way: each animal is a "species" with its own catch word. See [How it works](docs/HOW-IT-WORKS.md) for how to add one.
 
 Rarities, from most to least common: Mutt, Puppy, Good Boy, Fluffy, Husky, Sparkle Shiba, Royal Corgi, Rainbow Doggo, Cosmic Hound (0.1% chance). Each spawn shows a random real dog photo from the free [dog.ceo](https://dog.ceo/dog-api/) API.
 

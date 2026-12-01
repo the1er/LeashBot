@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-01: ready for more animals than dogs
+**Bot**
+- Animals are now "species" defined in `SPECIES_LIST` in `bot.py`. Each species has its own catch word and its own names for the 9 rarity tiers. Dogs are still the only species, and work exactly as before.
+- Rarity chances and points moved into shared `TIERS` (Common → Cosmic). The dog names (Mutt → Cosmic Hound) didn't change.
+- `/forcespawn` now takes an optional species and tier, instead of a dog rarity name
+- `/kennel` groups catches by species. `/dogdex` lists every species with its catch word.
+- Bot messages say "animals" instead of "dogs"
+
+**Database**
+- The `catches` table has a new `species` column. Existing databases are upgraded automatically the first time the new version starts, and every old catch becomes a dog. Points and leaderboards stay the same.
+
 ## 2026-12-01: design
 - Added a pixel-art puppy logo (`assets/logo.png`, 520×520) for the bot's profile picture
 - Added `tools/make_logo.py`, which generates the logo from an editable pixel grid

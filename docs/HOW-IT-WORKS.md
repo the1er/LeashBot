@@ -1,5 +1,7 @@
 # How Dog Bot works
 
+> The bot is being turned into an all-round animal-catching bot. Dogs are still the only animal for now, but the code is ready for more (see *Rarity tiers and species* below).
+
 This page explains the code and the hosting setup. It's for anyone (including future you) who wants to understand or change the bot.
 
 ## The big picture
@@ -44,47 +46,63 @@ The file is split into sections, top to bottom:
    | `DISCORD_TOKEN` | required | The bot's login. Quotes and spaces around it are ignored. |
    | `DEV_GUILD_ID` | empty | If set, slash commands sync instantly to this one server |
    | `MIN_SPAWN_SECONDS` / `MAX_SPAWN_SECONDS` | 120 / 600 | Random wait between spawns |
-   | `CATCH_WORD` | `woof` | What players type to catch a dog |
+   | `CATCH_WORD` | `woof` | What players type to catch a **dog** (other species set their own word in `SPECIES_LIST`) |
    | `DB_PATH` | `dogbot.db` (`/data/dogbot.db` in Docker) | Where the database file lives |
 
-2. **Rarities.** This is the `RARITIES` list. Each entry has a name, emoji, weight (relative chance), points and embed colour. Weights add up to 1000, so a weight of 450 means a 45% chance. To add or tweak a rarity, edit this list.
+2. **Rarity tiers and species.** The bot isn't dog-only anymore. Every animal is a *species*, and they all share the same 9 rarity **tiers**:
 
-   | Rarity | Chance | Points |
-   |---|---|---|
-   | 🐕 Mutt | 45% | 1 |
-   | 🐶 Puppy | 25% | 2 |
-   | 🦮 Good Boy | 15% | 5 |
-   | 🐩 Fluffy | 8% | 10 |
-   | 🐺 Husky | 4% | 25 |
-   | ✨ Sparkle Shiba | 1.8% | 50 |
-   | 👑 Royal Corgi | 0.8% | 100 |
-   | 🌈 Rainbow Doggo | 0.3% | 250 |
-   | 🌌 Cosmic Hound | 0.1% | 1000 |
+   | Tier | Chance | Points | Dog name |
+   |---|---|---|---|
+   | Common | 45% | 1 | 🐕 Mutt |
+   | Uncommon | 25% | 2 | 🐶 Puppy |
+   | Rare | 15% | 5 | 🦮 Good Boy |
+   | Super Rare | 8% | 10 | 🐩 Fluffy |
+   | Epic | 4% | 25 | 🐺 Husky |
+   | Mythic | 1.8% | 50 | ✨ Sparkle Shiba |
+   | Legendary | 0.8% | 100 | 👑 Royal Corgi |
+   | Rainbow | 0.3% | 250 | 🌈 Rainbow Doggo |
+   | Cosmic | 0.1% | 1000 | 🌌 Cosmic Hound |
+
+   The chance and points live in `TIERS`. Each species gives the 9 tiers its own names and emojis, so a Common dog is a "Mutt" and a Common cat could be an "Alley Cat".
+
+   When a spawn happens, the bot first picks a species (all equally likely), then a tier.
+
+   **Adding a new animal** means adding one entry to `SPECIES_LIST` in `bot.py`:
+   ```python
+   make_species("cat", "Cat", "cats", "🐱", "meow", [
+       ("Alley Cat", "🐈"), ("Kitten", "🐱"), ("Tabby", "🐯"), ("Fluffball", "☁️"), ("Black Cat", "🐈‍⬛"),
+       ("Sparkle Siamese", "✨"), ("Royal Persian", "👑"), ("Rainbow Kitty", "🌈"), ("Cosmic Cat", "🌌"),
+   ]),
+   ```
+   The parts are: a **key** (`"cat"`, saved in the database, so never change it once people have caught some), the name, the plural, an emoji, the **catch word**, and exactly 9 rarity names from Common to Cosmic. Only dogs have a photo source so far (`random_image`). Other animals spawn without a picture until one is added.
 
 3. **Database** (`Database` class, SQLite). It has three tables:
    - `guild_config` stores which channel each server uses for spawns
-   - `catches` stores how many of each rarity every player caught, per server
+   - `catches` stores how many of each species + rarity every player caught, per server
+   - Older databases (from before species existed) are upgraded automatically on startup: the bot adds the `species` column and marks every existing catch as a dog. Nobody loses anything.
    - `player_stats` stores each player's fastest catch time
 
 4. **The bot** (`DogBot` class):
    - **`spawn_loop`** runs every 15 seconds. For each configured channel with no dog waiting, it checks whether that channel's random timer has run out, then calls `spawn_dog`.
-   - **`spawn_dog`** picks a rarity, grabs a random dog photo from the free [dog.ceo](https://dog.ceo/dog-api/) API, and posts the "A wild … appeared!" card.
-   - **`on_message`** runs whenever someone types `woof` in a channel with a waiting dog. The dog is removed from the waiting list immediately, so only the first person wins. The catch is saved, the card changes to "caught by X in 3.21s", and the next spawn is scheduled.
-   - Spawns waiting to be caught are kept **in memory only**. If the bot restarts, an uncaught dog just disappears.
+   - **`spawn_animal`** picks a species and a rarity, grabs a photo (for dogs: a random one from the free [dog.ceo](https://dog.ceo/dog-api/) API), and posts the "A wild … appeared!" card.
+   - **`on_message`** runs whenever someone types the waiting animal's catch word (`woof` for a dog). The animal is removed from the waiting list immediately, so only the first person wins. The catch is saved, the card changes to "caught by X in 3.21s", and the next spawn is scheduled.
+   - Spawns waiting to be caught are kept **in memory only**. If the bot restarts, an uncaught animal just disappears.
 
 5. **Slash commands**
 
    | Command | Who | What |
    |---|---|---|
-   | `/setup [channel]` | Manage Server | Start spawning in a channel (the first dog arrives in 10–30s) |
+   | `/setup [channel]` | Manage Server | Start spawning in a channel (the first animal arrives in 10–30s) |
    | `/stop` | Manage Server | Stop spawning in this server |
-   | `/forcespawn [rarity]` | Manage Server | Spawn a dog right now |
-   | `/kennel [user]` | Everyone | Your collection, points and fastest catch |
-   | `/leaderboard` | Everyone | Top 10 by points |
-   | `/dogdex` | Everyone | All rarities and their chances |
+   | `/forcespawn [species] [tier]` | Manage Server | Spawn an animal right now; both options are optional |
+   | `/kennel [user]` | Everyone | Your collection grouped by species, with points and fastest catch |
+   | `/leaderboard` | Everyone | Top 10 by points (all species together) |
+   | `/dogdex` | Everyone | Every species and rarity, with chances and catch words |
+
+   `/kennel` and `/dogdex` keep their old names for now. They'll be renamed (e.g. `/collection` and `/dex`) once the bot gets its new name.
 
 ## Discord settings the bot needs
 - **Installation:** Guild Install only
 - **Scopes:** `bot` and `applications.commands`
 - **Permissions** (`84992`): View Channels, Send Messages, Embed Links, Read Message History
-- **Privileged intents:** **Message Content Intent ON**. Without it, the bot can't read `woof` and crashes at startup.
+- **Privileged intents:** **Message Content Intent ON**. Without it, the bot can't read catch words like `woof` and crashes at startup.
