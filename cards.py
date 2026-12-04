@@ -66,7 +66,7 @@ class ProfileData:
     fastest: float | None
     dex_found: int
     dex_total: int
-    favorite: tuple[str, str, int] | None = None   # (animal name, tier label, tier colour)
+    favorite: tuple[str, str, int, str] | None = None   # (animal name, tier label, tier colour, sprite file)
     # activity
     messages: int = 0              # all-time messages
     voice_seconds: int = 0         # all-time time in voice
@@ -336,17 +336,21 @@ def render_profile(data: ProfileData) -> bytes:
     text_col = (20, 20, 30, 255) if sum(accent) > 520 else WHITE            # dark text on light colours
     d.text(p(130, 215), lvl_text, font=f_lvl, fill=text_col, anchor="mm")
 
-    d.text(p(130, 266), "FAVORITE", font=font("Bold", 13), fill=FAINT, anchor="mm")
+    d.text(p(130, 254), "FAVORITE", font=font("Bold", 12), fill=FAINT, anchor="mm")
     if data.favorite:
-        name, tier, tier_color = data.favorite
-        d.text(p(130, 294), fit(d, clean_text(name), font("Bold", 22), 190), font=font("Bold", 22), fill=WHITE, anchor="mm")
-        f_tier = font("Bold", 14)
+        name, tier, tier_color, sprite = data.favorite
+        try:
+            ui.alpha_composite(sprite_image(sprite, 2 * S), p(106, 262))   # 48x48 pixel-art sprite
+        except FileNotFoundError:
+            pass
+        d.text(p(130, 324), fit(d, clean_text(name), font("Bold", 18), 190), font=font("Bold", 18), fill=WHITE, anchor="mm")
+        f_tier = font("Bold", 11)
         tw = d.textlength(tier.upper(), font=f_tier) / S
-        d.rounded_rectangle(p(130 - tw / 2 - 12, 314, 130 + tw / 2 + 12, 340), radius=13 * S, fill=rgb(tier_color) + (255,))
-        d.text(p(130, 327), tier.upper(), font=f_tier, fill=WHITE, anchor="mm")
+        d.rounded_rectangle(p(130 - tw / 2 - 10, 340, 130 + tw / 2 + 10, 360), radius=10 * S, fill=rgb(tier_color) + (255,))
+        d.text(p(130, 350), tier.upper(), font=f_tier, fill=WHITE, anchor="mm")
     else:
         d.text(p(130, 300), "Not picked yet", font=font("Medium", 17), fill=FAINT, anchor="mm")
-        d.text(p(130, 326), "/customize", font=font("Medium", 15), fill=FAINT, anchor="mm")
+        d.text(p(130, 326), "pick one in /profile", font=font("Medium", 14), fill=FAINT, anchor="mm")
 
     # ----- right side: name, info, bio ----- #
     x0, right = 268, 970
@@ -358,7 +362,7 @@ def render_profile(data: ProfileData) -> bytes:
     info += f"  ·  Dex {data.dex_found}/{data.dex_total}"
     d.text(p(x0, 92), fit(d, info, font("Medium", 19), right - x0), font=font("Medium", 19), fill=SOFT)
 
-    bio = clean_text(data.bio) or "No bio yet. Add one with /customize."
+    bio = clean_text(data.bio) or "No bio yet. Add one with Customize in /profile."
     for i, line in enumerate(wrap(d, bio, font("Regular", 19), right - x0, 2)):
         d.text(p(x0, 132 + i * 27), line, font=font("Regular", 19), fill=WHITE if data.bio else FAINT)
 
@@ -394,3 +398,174 @@ def render_profile(data: ProfileData) -> bytes:
     img.alpha_composite(circle_avatar(data.avatar, 160, data.accent), p(50, 46))
 
     return finish(img)
+
+
+# --------------------------------------------------------------------------- #
+# Animal cards (spawns, /collection, /dex), styled like the "Catch Collection" sheet
+# --------------------------------------------------------------------------- #
+from functools import lru_cache  # noqa: E402
+
+from PIL import ImageFilter  # noqa: E402
+
+SPRITE_DIR = Path(__file__).parent / "assets" / "sprites"
+PAGE_BG = "#15161b"
+# tier label -> (border colour, card inside colour)
+TIER_STYLE = {
+    "Common":    ("#8b8f9a", "#21242b"),
+    "Uncommon":  ("#3ed06e", "#1a2a20"),
+    "Rare":      ("#4aa3ff", "#1c2534"),
+    "Epic":      ("#b16bff", "#271f36"),
+    "Legendary": ("#ffc83d", "#302919"),
+    "Mythic":    ("#ff4c4b", "#331d20"),
+    "Secret":    ("#f06582", "#211d2c"),
+}
+GLOW_TIERS = {"Legendary", "Mythic", "Secret"}
+RAINBOW = ["#f06582", "#ffbf65", "#7ee081", "#6ec8ff", "#b16bff"]
+
+
+@dataclass
+class CardAnimal:
+    name: str
+    label: str          # "DOG", "CAT", "DEV DOG"
+    tier: str           # tier label, e.g. "Rare"
+    sprite: str         # file name in assets/sprites (without .png)
+    count: int = 0      # how many the player has (0 = not caught)
+    locked: bool = False  # draw as a dark silhouette with "???"
+
+
+@lru_cache(maxsize=64)
+def load_sprite(key: str) -> Image.Image:
+    return Image.open(SPRITE_DIR / f"{key}.png").convert("RGBA")
+
+
+def sprite_image(key: str, scale: int, locked: bool = False) -> Image.Image:
+    """The 24x24 sprite blown up with sharp pixels. Locked = a dark silhouette."""
+    sp = load_sprite(key)
+    if locked:
+        dark = Image.new("RGBA", sp.size, (58, 60, 72, 255))
+        dark.putalpha(sp.getchannel("A"))
+        sp = dark
+    return sp.resize((sp.width * scale, sp.height * scale), Image.NEAREST)
+
+
+def rainbow_strip(width: int, height: int) -> Image.Image:
+    small = Image.new("RGBA", (len(RAINBOW), 1))
+    for i, c in enumerate(RAINBOW):
+        small.putpixel((i, 0), rgb(c) + (255,))
+    return small.resize((width, height), Image.BILINEAR)
+
+
+def draw_card(img: Image.Image, x: float, y: float, w: float, h: float, animal: CardAnimal,
+              sprite_scale: int, name_size: int, label_size: int, radius: int = 14):
+    """Draws one animal card onto img (which is at 2x size). x, y, w, h in normal pixels."""
+    border, inside = TIER_STYLE.get(animal.tier, TIER_STYLE["Common"])
+    box = p(x, y, x + w, y + h)
+    border_w = 3 * S
+    # glow behind special cards
+    if animal.tier in GLOW_TIERS and not animal.locked:
+        glow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ImageDraw.Draw(glow).rounded_rectangle(box, radius=radius * S, outline=rgb(border) + (230,), width=8 * S)
+        glow = glow.filter(ImageFilter.GaussianBlur(9 * S))
+        img.alpha_composite(glow)
+        img.alpha_composite(glow)
+    # border (a rainbow for Secret), then the inside
+    if animal.tier == "Secret" and not animal.locked:
+        mask = Image.new("L", img.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(box, radius=radius * S, fill=255)
+        strip = rainbow_strip(box[2] - box[0], box[3] - box[1])
+        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        layer.paste(strip, (box[0], box[1]))
+        layer.putalpha(Image.composite(layer.getchannel("A"), Image.new("L", img.size, 0), mask))
+        img.alpha_composite(layer)
+    else:
+        col = rgb(border) if not animal.locked else (70, 72, 82)
+        ImageDraw.Draw(img).rounded_rectangle(box, radius=radius * S, fill=col + (255,))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((box[0] + border_w, box[1] + border_w, box[2] - border_w, box[3] - border_w),
+                        radius=(radius - 3) * S, fill=rgb(inside if not animal.locked else "#1c1d22") + (255,))
+    # sprite
+    sp = sprite_image(animal.sprite, sprite_scale * S, animal.locked)
+    sp_y = y + h * 0.42 - sp.height / S / 2
+    img.alpha_composite(sp, (int((x + w / 2) * S - sp.width / 2), int(sp_y * S)))
+    # name and label
+    name = "???" if animal.locked else animal.name
+    d.text(p(x + w / 2, y + h * 0.78), fit(d, name, font("Bold", name_size), w - 16),
+           font=font("Bold", name_size), fill=WHITE if not animal.locked else FAINT, anchor="mm")
+    label = animal.tier.upper() if animal.locked else animal.label
+    d.text(p(x + w / 2, y + h * 0.78 + name_size * 0.95), label, font=font("Bold", label_size),
+           fill=rgb(border) + (255,) if not animal.locked else FAINT, anchor="mm")
+    # how many you have
+    if animal.count > 1:
+        txt = f"×{animal.count}"
+        f_c = font("Bold", 12)
+        tw = d.textlength(txt, font=f_c) / S
+        d.rounded_rectangle(p(x + w - tw - 22, y + 9, x + w - 9, y + 29), radius=10 * S, fill=rgb(border) + (255,))
+        d.text(p(x + w - 15.5 - tw / 2, y + 19), txt, font=f_c, fill=(20, 20, 26, 255), anchor="mm")
+
+
+def render_spawn(animal: CardAnimal, chance: str, hype: bool) -> bytes:
+    """The big card shown when an animal appears."""
+    cw, ch = 300, 340
+    pad = 34
+    width, height = cw + 2 * pad, ch + 2 * pad + 34
+    img = Image.new("RGBA", p(width, height), rgb(PAGE_BG) + (255,))
+    border, _ = TIER_STYLE.get(animal.tier, TIER_STYLE["Common"])
+    d = ImageDraw.Draw(img)
+    pill = f"{animal.tier.upper()}  ·  {chance}"
+    f_p = font("Bold", 15)
+    tw = d.textlength(pill, font=f_p) / S
+    d.rounded_rectangle(p(width / 2 - tw / 2 - 14, 18, width / 2 + tw / 2 + 14, 46), radius=8 * S,
+                        outline=rgb(border) + (255,), width=2 * S)
+    d.text(p(width / 2, 32), pill, font=f_p, fill=rgb(border) + (255,), anchor="mm")
+    draw_card(img, pad, pad + 34, cw, ch, animal, sprite_scale=8, name_size=26, label_size=14, radius=20)
+    return finish_plain(img, radius=24)
+
+
+def finish_plain(img: Image.Image, radius: int = 24) -> bytes:
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, *img.size), radius=radius * S, fill=255)
+    img.putalpha(mask)
+    out = io.BytesIO()
+    img.save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+def render_collection(title: str, subtitle: str, groups: list[tuple[str, str, list[CardAnimal]]],
+                      progress: float | None, accent: int = 0xFF9F43) -> bytes:
+    """A grid of cards grouped by tier, like the sheet. groups: (tier label, "50% spawn", animals)."""
+    cols, cw, ch, gap, margin = 6, 150, 172, 16, 36
+    width = margin * 2 + cols * cw + (cols - 1) * gap
+    # pack tier groups into rows of up to 6 cards without splitting a group
+    rows, row, used = [], [], 0
+    for g in groups:
+        if used + len(g[2]) > cols and row:
+            rows.append(row); row, used = [], 0
+        row.append(g); used += len(g[2])
+    if row:
+        rows.append(row)
+    header_h, heading_h, row_gap = 112 if progress is not None else 92, 34, 26
+    height = header_h + len(rows) * (heading_h + ch + row_gap) + margin - row_gap + 8
+    img = Image.new("RGBA", p(width, height), rgb(PAGE_BG) + (255,))
+    d = ImageDraw.Draw(img)
+    d.text(p(margin, 28), title, font=font("ExtraBold", 34), fill=WHITE)
+    d.text(p(margin, 72), subtitle, font=font("Medium", 17), fill=SOFT)
+    if progress is not None:
+        bx0, bx1, by = width - margin - 300, width - margin, 42
+        d.rounded_rectangle(p(bx0, by, bx1, by + 14), radius=7 * S, fill=rgb("#2c2e36") + (255,))  # solid: drawing with alpha here wouldn't blend
+        if progress > 0:
+            d.rounded_rectangle(p(bx0, by, bx0 + max(14, 300 * progress), by + 14), radius=7 * S, fill=rgb(accent) + (255,))
+        d.text(p(bx1, by - 8), f"{round(progress * 100)}% complete", font=font("Bold", 13), fill=SOFT, anchor="rb")
+    y = header_h
+    for r in rows:
+        x = margin
+        for tier, note, animals in r:
+            border, _ = TIER_STYLE.get(tier, TIER_STYLE["Common"])
+            d.text(p(x, y + 6), tier.upper(), font=font("ExtraBold", 16), fill=rgb(border) + (255,))
+            tw = d.textlength(tier.upper(), font=font("ExtraBold", 16)) / S
+            d.text(p(x + tw + 10, y + 9), note, font=font("Medium", 12), fill=FAINT)
+            for a in animals:
+                draw_card(img, x, y + heading_h, cw, ch, a, sprite_scale=4, name_size=15, label_size=10)
+                d = ImageDraw.Draw(img)
+                x += cw + gap
+        y += heading_h + ch + row_gap
+    return finish_plain(img, radius=24)

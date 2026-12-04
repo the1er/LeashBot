@@ -86,6 +86,12 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | *"Integration requires code grant"* when inviting the bot | "Requires OAuth2 Code Grant" is turned on | Developer Portal → Bot tab: turn it off |
 | `/profile` says *"Something went wrong drawing that profile card"*, and the log mentions `cannot open resource` or `Inter-` | The font files are missing from the image | Check that `assets/fonts/` is in GitHub and the Dockerfile has `COPY assets/fonts ./assets/fonts` |
 | `No module named 'PIL'` | Pillow isn't installed | It's in `requirements.txt`. Locally run `py -m pip install -r requirements.txt` again. |
+| Spawns, `/collection` or `/dex` say *"Something went wrong"*, and the log mentions `assets/sprites` or `No such file` | The sprite images are missing from the image Railway built | Check that `assets/sprites/` is in GitHub and the Dockerfile has `COPY assets/sprites ./assets/sprites` |
+| An animal shows up as an empty square | Its PNG is missing or named differently | The file must be `assets/sprites/<name>.png`, lowercase with `_` for spaces (e.g. `tibetan_mastiff.png`) |
+| Old catches like *Mutt* or *Cosmic Hound* are gone | They were renamed to the new animals on startup | Normal: see *Old dog names* in HOW-IT-WORKS.md. The counts were kept. |
+| The buttons under `/profile` stopped working or disappeared | They stop after 10 minutes, or the bot restarted | Run `/profile` again |
+| *"This isn't your menu"* when pressing a `/profile` button | Only the person who ran the command can use its buttons | Run your own `/profile` |
+| *"This interaction failed"* on a menu or button | The bot was restarting, or took too long | Try again; if it keeps happening, check the Railway log for an error |
 | `/customize` says a theme is 🔒 locked | Themes unlock at a level | See `/levels rewards list`. Admins can use `/levels set` for testing. |
 | Voice time stays at 0 | The bot can't see the voice channel, or people are in the AFK channel (which doesn't count) | Give the bot **View Channel** on the voice channels |
 | The 30-day chart or streak seems a day off | Days are counted in UTC | Normal: midnight UTC is 1:00 (winter) or 2:00 (summer) in the Netherlands |

@@ -13,15 +13,16 @@ import random
 import sqlite3
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 
-import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from cards import DEFAULT_THEME, THEME_LOOKUP, THEMES, ProfileData, render_profile, render_rank, voice_text
+from cards import (DEFAULT_THEME, THEME_LOOKUP, THEMES, CardAnimal, ProfileData, clean_text, render_collection,
+                   render_profile, render_rank, render_spawn, voice_text)
 
 load_dotenv()
 
@@ -38,46 +39,59 @@ log = logging.getLogger("leashbot")
 
 
 # --------------------------------------------------------------------------- #
-# Rarity tiers (shared by every species)
+# Rarity tiers (the design in the "Catch Collection" sheet)
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class Tier:
     label: str
-    weight: int   # relative spawn chance (all weights add up to 1000)
+    weight: int   # spawn chance out of 1000 for the whole tier
     points: int   # catch score (the /leaderboard "Catches" board)
-    color: int    # embed colour
-    icon: str     # shown next to the tier name
+    color: int    # card border and embed colour
+    icon: str     # shown next to the tier name in text
     xp: int       # level XP for catching one
 
 
 TIERS = [
-    Tier("Common",     450, 1,    0x9E9E9E, "⚪", 10),
-    Tier("Uncommon",   250, 2,    0x8BC34A, "🟢", 15),
-    Tier("Rare",       150, 5,    0x4CAF50, "🔵", 25),
-    Tier("Super Rare",  80, 10,   0x03A9F4, "💠", 35),
-    Tier("Epic",        40, 25,   0x3F51B5, "🟣", 50),
-    Tier("Mythic",      18, 50,   0x9C27B0, "🔮", 75),
-    Tier("Legendary",    8, 100,  0xFFC107, "🌟", 100),
-    Tier("Rainbow",      3, 250,  0xFF4081, "🌈", 150),
-    Tier("Cosmic",       1, 1000, 0x1A237E, "🌌", 250),
+    Tier("Common",    500, 1,    0x8B8F9A, "⚪", 10),
+    Tier("Uncommon",  250, 3,    0x3ED06E, "🟢", 20),
+    Tier("Rare",      130, 10,   0x4AA3FF, "🔵", 35),
+    Tier("Epic",       70, 25,   0xB16BFF, "🟣", 60),
+    Tier("Legendary",  40, 75,   0xFFC83D, "🟡", 100),
+    Tier("Mythic",      9, 250,  0xFF4C4B, "🔴", 175),
+    Tier("Secret",      1, 1000, 0xF06582, "🌈", 300),
 ]
 TOTAL_WEIGHT = sum(t.weight for t in TIERS)
-HYPE_TIER = 6  # Legendary and rarer get a special spawn announcement
+TIER_INDEX = {t.label: i for i, t in enumerate(TIERS)}
+HYPE_TIER = TIER_INDEX["Legendary"]  # Legendary and rarer get a special spawn announcement
+SECRET_TIER = TIER_INDEX["Secret"]   # names are hidden in the Dex until someone catches one
 
 
 @dataclass(frozen=True)
 class Rarity:
-    species: str  # key of the species this rarity belongs to, e.g. "dog"
-    name: str
-    emoji: str
-    weight: int
-    points: int
-    color: int
-    tier_index: int  # position in TIERS (0 = Common, 8 = Cosmic)
+    """One catchable animal (named Rarity for historical reasons: it used to be "a rarity of a species")."""
+    species: str     # "dog" or "cat": decides the catch word
+    name: str        # shown everywhere, and stored in the database: never rename once people caught it
+    emoji: str       # used in text (embeds can't show the sprite inline)
+    tier_index: int  # position in TIERS
+    sprite: str      # file name in assets/sprites/ (without .png)
+    label: str = ""  # small text under the name on cards; defaults to the species ("DOG", "CAT")
+    weight: float = 0.0  # this animal's spawn chance out of 1000 (filled in below)
 
     @property
     def tier(self) -> Tier:
         return TIERS[self.tier_index]
+
+    @property
+    def points(self) -> int:
+        return self.tier.points
+
+    @property
+    def color(self) -> int:
+        return self.tier.color
+
+    @property
+    def card_label(self) -> str:
+        return self.label or SPECIES[self.species].name.upper()
 
 
 @dataclass(frozen=True)
@@ -87,39 +101,74 @@ class Species:
     plural: str       # "dogs"
     emoji: str
     catch_word: str   # what players type to catch it
-    rarities: tuple[Rarity, ...]
-
-
-def make_species(key, name, plural, emoji, catch_word, rarity_names):
-    """rarity_names: 9 (name, emoji) pairs, from the Common tier to the Cosmic tier."""
-    assert len(rarity_names) == len(TIERS), f"{key} needs exactly {len(TIERS)} rarities"
-    rarities = tuple(
-        Rarity(key, rname, remoji, tier.weight, tier.points, tier.color, i)
-        for i, ((rname, remoji), tier) in enumerate(zip(rarity_names, TIERS))
-    )
-    return Species(key, name, plural, emoji, catch_word.lower(), rarities)
+    rarities: tuple[Rarity, ...] = ()
 
 
 # --------------------------------------------------------------------------- #
-# Species - add a new animal by adding an entry here (see docs/HOW-IT-WORKS.md)
+# Animals - add one by adding a line here and its 24x24 sprite in assets/sprites/
+# (see docs/HOW-IT-WORKS.md)
 # --------------------------------------------------------------------------- #
-SPECIES_LIST = [
-    make_species("dog", "Dog", "dogs", "🐶", os.getenv("CATCH_WORD", "woof"), [
-        ("Mutt", "🐕"), ("Puppy", "🐶"), ("Good Boy", "🦮"), ("Fluffy", "🐩"), ("Husky", "🐺"),
-        ("Sparkle Shiba", "✨"), ("Royal Corgi", "👑"), ("Rainbow Doggo", "🌈"), ("Cosmic Hound", "🌌"),
-    ]),
+SPECIES_INFO = [
+    Species("dog", "Dog", "dogs", "🐶", os.getenv("CATCH_WORD", "woof").lower()),
+    Species("cat", "Cat", "cats", "🐱", os.getenv("CAT_CATCH_WORD", "meow").lower()),
 ]
+
+ANIMALS_RAW = [
+    # name               species tier         emoji  sprite              label
+    ("Labrador",         "dog", "Common",    "🦮", "labrador"),
+    ("Beagle",           "dog", "Common",    "🐕", "beagle"),
+    ("Pug",              "dog", "Common",    "🐶", "pug"),
+    ("Tabby",            "cat", "Common",    "🐈", "tabby"),
+    ("Black Cat",        "cat", "Common",    "🐈‍⬛", "black_cat"),
+    ("Ginger Cat",       "cat", "Common",    "🐱", "ginger_cat"),
+    ("Husky",            "dog", "Uncommon",  "❄️", "husky"),
+    ("Corgi",            "dog", "Uncommon",  "👑", "corgi"),
+    ("Siamese",          "cat", "Uncommon",  "🌙", "siamese"),
+    ("Persian",          "cat", "Uncommon",  "☁️", "persian"),
+    ("Samoyed",          "dog", "Rare",      "🤍", "samoyed"),
+    ("Shiba Inu",        "dog", "Rare",      "🍂", "shiba_inu"),
+    ("Maine Coon",       "cat", "Rare",      "🌲", "maine_coon"),
+    ("Sphynx",           "cat", "Rare",      "🏺", "sphynx"),
+    ("Tibetan Mastiff",  "dog", "Epic",      "🏔️", "tibetan_mastiff"),
+    ("Snow Leopard",     "cat", "Epic",      "🐆", "snow_leopard"),
+    ("Grey Wolf",        "dog", "Legendary", "🐺", "grey_wolf"),
+    ("Lion",             "cat", "Legendary", "🦁", "lion"),
+    ("Cerberus Pup",     "dog", "Mythic",    "🔥", "cerberus_pup"),
+    ("Nine-Tailed Cat",  "cat", "Mythic",    "🌸", "nine_tailed_cat"),
+    ("Russel",           "dog", "Secret",    "⭐", "russel", "DEV DOG"),
+    ("Cosmic Cat",       "cat", "Secret",    "🌌", "cosmic_cat"),
+]
+
+
+def _build_animals():
+    animals = [Rarity(raw[1], raw[0], raw[3], TIER_INDEX[raw[2]], raw[4], raw[5] if len(raw) > 5 else "") for raw in ANIMALS_RAW]
+    per_tier = {i: sum(1 for a in animals if a.tier_index == i) for i in range(len(TIERS))}
+    animals = [Rarity(a.species, a.name, a.emoji, a.tier_index, a.sprite, a.label, a.tier.weight / per_tier[a.tier_index])
+               for a in animals]
+    species = [Species(s.key, s.name, s.plural, s.emoji, s.catch_word, tuple(a for a in animals if a.species == s.key))
+               for s in SPECIES_INFO]
+    return animals, species
+
+
+ANIMALS, SPECIES_LIST = _build_animals()
 SPECIES = {s.key: s for s in SPECIES_LIST}
-RARITY_LOOKUP = {(r.species, r.name): r for s in SPECIES_LIST for r in s.rarities}
-DEX_TOTAL = len(RARITY_LOOKUP)
+RARITY_LOOKUP = {(a.species, a.name): a for a in ANIMALS}
+ANIMAL_BY_NAME = {a.name.lower(): a for a in ANIMALS}
+DEX_TOTAL = len(ANIMALS)
+
+# Before the sprites, dogs had 9 made-up rarities. Old catches are renamed to the closest new animal on startup.
+LEGACY_DOGS = {
+    "Mutt": "Pug", "Puppy": "Beagle", "Good Boy": "Labrador", "Fluffy": "Samoyed", "Husky": "Husky",
+    "Sparkle Shiba": "Shiba Inu", "Royal Corgi": "Corgi", "Rainbow Doggo": "Grey Wolf", "Cosmic Hound": "Cerberus Pup",
+}
 
 
-def roll_species() -> Species:
-    return random.choice(SPECIES_LIST)
-
-
-def roll_rarity(species: Species) -> Rarity:
-    return random.choices(species.rarities, weights=[r.weight for r in species.rarities], k=1)[0]
+def roll_animal(tier_index: int | None = None, species_key: str | None = None) -> Rarity:
+    """Picks the tier by its chance first, then one animal from that tier (all equally likely)."""
+    if tier_index is None:
+        tier_index = random.choices(range(len(TIERS)), weights=[t.weight for t in TIERS], k=1)[0]
+    options = [a for a in ANIMALS if a.tier_index == tier_index and (species_key is None or a.species == species_key)]
+    return random.choice(options or [a for a in ANIMALS if a.tier_index == tier_index])
 
 
 # --------------------------------------------------------------------------- #
@@ -312,6 +361,32 @@ class Database:
             """
         )
         self.conn.commit()
+        self._migrate_legacy_dogs()
+
+    def _migrate_legacy_dogs(self):
+        """Renames catches of the old made-up dog rarities (Mutt, Cosmic Hound, ...) to the new sprite animals.
+        Counts are added together if someone already has the new one. Safe to run on every start."""
+        old_names = [name for name in LEGACY_DOGS if LEGACY_DOGS[name] != name]
+        rows = self.conn.execute(
+            f"SELECT guild_id, user_id, rarity, count FROM catches WHERE species = 'dog' "
+            f"AND rarity IN ({','.join('?' * len(old_names))})", old_names
+        ).fetchall()
+        if rows:
+            log.info("Renaming %d old dog catches to the new animals", len(rows))
+        for r in rows:
+            self.conn.execute(
+                "INSERT INTO catches (guild_id, user_id, species, rarity, count) VALUES (?, ?, 'dog', ?, ?) "
+                "ON CONFLICT(guild_id, user_id, species, rarity) DO UPDATE SET count = count + excluded.count",
+                (r["guild_id"], r["user_id"], LEGACY_DOGS[r["rarity"]], r["count"]),
+            )
+            self.conn.execute(
+                "DELETE FROM catches WHERE guild_id = ? AND user_id = ? AND species = 'dog' AND rarity = ?",
+                (r["guild_id"], r["user_id"], r["rarity"]),
+            )
+        for old in old_names:  # favorites on profiles
+            self.conn.execute("UPDATE profiles SET fav_rarity = ? WHERE fav_species = 'dog' AND fav_rarity = ?",
+                              (LEGACY_DOGS[old], old))
+        self.conn.commit()
 
     def _migrate_add_species(self):
         """Old databases (dogs only) have no species column: rebuild the table and mark every catch as a dog."""
@@ -374,6 +449,10 @@ class Database:
             "SELECT species, rarity, count FROM catches WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
         )
         return {(r["species"], r["rarity"]): r["count"] for r in rows}
+
+    def caught_names(self, guild_id: int) -> set[str]:
+        """Every animal anyone in this server has caught at least once."""
+        return {r["rarity"] for r in self.conn.execute("SELECT DISTINCT rarity FROM catches WHERE guild_id = ?", (guild_id,))}
 
     def fastest(self, guild_id: int, user_id: int) -> float | None:
         row = self.conn.execute(
@@ -684,6 +763,46 @@ class Database:
 
 
 # --------------------------------------------------------------------------- #
+# Card images for animals (drawn in cards.py)
+# --------------------------------------------------------------------------- #
+def card_animal(a: Rarity, count: int = 1, locked: bool = False) -> CardAnimal:
+    return CardAnimal(a.name, a.card_label, a.tier.label, a.sprite, count, locked)
+
+
+@lru_cache(maxsize=32)
+def spawn_card_png(name: str) -> bytes:
+    """The spawn card never changes for an animal, so each one is only drawn once."""
+    a = ANIMAL_BY_NAME[name.lower()]
+    return render_spawn(card_animal(a), f"{a.tier.weight / TOTAL_WEIGHT:.1%}".replace(".0%", "%"), a.tier_index >= HYPE_TIER)
+
+
+def tier_groups(cards_for: dict[str, CardAnimal]) -> list[tuple[str, str, list[CardAnimal]]]:
+    groups = []
+    for i, t in enumerate(TIERS):
+        chance = f"{t.weight / TOTAL_WEIGHT:.1%}".replace(".0%", "%")
+        groups.append((t.label, f"{chance} spawn", [cards_for[a.name] for a in ANIMALS if a.tier_index == i]))
+    return groups
+
+
+def collection_png(member: discord.Member, caught: dict[tuple[str, str], int], accent: int) -> bytes:
+    cards_for = {a.name: card_animal(a, caught.get((a.species, a.name), 0), not caught.get((a.species, a.name)))
+                 for a in ANIMALS}
+    found = sum(1 for a in ANIMALS if caught.get((a.species, a.name)))
+    total = sum(caught.values())
+    score = sum(RARITY_LOOKUP[k].points * n for k, n in caught.items() if k in RARITY_LOOKUP)
+    subtitle = f"{found} / {DEX_TOTAL} found  ·  {total:,} animal{'' if total == 1 else 's'}  ·  {score:,} score"
+    return render_collection(f"{clean_text(member.display_name) or member.name}'s Collection", subtitle,
+                             tier_groups(cards_for), found / DEX_TOTAL, accent)
+
+
+def dex_png(found_names: set[str]) -> bytes:
+    """Every animal; Secret ones stay ??? until someone in the server has caught one."""
+    cards_for = {a.name: card_animal(a, 0, a.tier_index == SECRET_TIER and a.name not in found_names) for a in ANIMALS}
+    words = "  ·  ".join(f"{s.plural}: type {s.catch_word}" for s in SPECIES_LIST)
+    return render_collection("Dex", f"{DEX_TOTAL} animals  ·  {words}", tier_groups(cards_for), None)
+
+
+# --------------------------------------------------------------------------- #
 # Bot
 # --------------------------------------------------------------------------- #
 @dataclass
@@ -701,12 +820,10 @@ class LeashBot(commands.Bot):
         self.db = Database(DB_PATH)
         self.active: dict[int, ActiveSpawn] = {}   # channel_id -> spawn waiting to be caught
         self.next_spawn: dict[int, float] = {}     # channel_id -> unix time of next spawn
-        self.http_session: aiohttp.ClientSession | None = None
         self.last_chat_xp: dict[tuple[int, int], float] = {}  # (guild, user) -> last time chat gave XP
         self.voice_since: dict[tuple[int, int], float] = {}   # (guild, user) -> when we last counted their voice time
 
     async def setup_hook(self):
-        self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5))
         if DEV_GUILD_ID:
             guild = discord.Object(id=int(DEV_GUILD_ID))
             self.tree.copy_global_to(guild=guild)
@@ -720,42 +837,28 @@ class LeashBot(commands.Bot):
 
     async def close(self):
         self.save_voice_time()
-        if self.http_session:
-            await self.http_session.close()
         await super().close()
 
     def schedule_next(self, channel_id: int, soon: bool = False):
         delay = random.randint(10, 30) if soon else random.randint(MIN_SPAWN_SECONDS, MAX_SPAWN_SECONDS)
         self.next_spawn[channel_id] = time.time() + delay
 
-    async def random_image(self, species: Species) -> str | None:
-        """Grabs a random real photo for a species. Returns None if there's no photo source or it fails."""
-        if species.key != "dog":
-            return None  # only dogs have a photo source so far
-        try:
-            async with self.http_session.get("https://dog.ceo/api/breeds/image/random") as resp:
-                data = await resp.json()
-                return data.get("message") if data.get("status") == "success" else None
-        except Exception as e:  # network hiccups shouldn't stop spawns
-            log.warning("Dog image fetch failed: %s", e)
-            return None
-
     async def spawn_animal(self, channel: discord.TextChannel, rarity: Rarity | None = None):
-        rarity = rarity or roll_rarity(roll_species())
+        rarity = rarity or roll_animal()
         species = SPECIES[rarity.species]
         tier = rarity.tier
         hype = f"🚨 **{tier.label.upper()} ALERT!** 🚨\n" if rarity.tier_index >= HYPE_TIER else ""
         embed = discord.Embed(
-            title=f"{rarity.emoji} A wild {rarity.name} appeared!",
+            title=f"A wild {rarity.name} appeared!",
             description=f"{hype}Quick, type **`{species.catch_word}`** to catch it!",
             color=rarity.color,
         )
         embed.set_author(name=f"{species.emoji} Wild {species.name}  ·  {tier.icon} {tier.label}")
-        embed.set_footer(text=f"{rarity.weight / TOTAL_WEIGHT:.1%} chance  ·  worth {rarity.points} score and {tier.xp} XP")
-        image = await self.random_image(species)
-        if image:
-            embed.set_image(url=image)
-        msg = await channel.send(embed=embed)
+        embed.set_footer(text=f"{tier.label} animals spawn {tier.weight / TOTAL_WEIGHT:.1%} of the time  ·  "
+                              f"worth {rarity.points} score and {tier.xp} XP")
+        embed.set_image(url="attachment://spawn.png")
+        png = await asyncio.to_thread(spawn_card_png, rarity.name)
+        msg = await channel.send(embed=embed, file=discord.File(io.BytesIO(png), filename="spawn.png"))
         self.active[channel.id] = ActiveSpawn(rarity, time.time(), msg)
         log.info("Spawned %s in #%s (%s)", rarity.name, channel.name, channel.guild.name)
 
@@ -855,7 +958,7 @@ class LeashBot(commands.Bot):
         found = len(self.db.collection(message.guild.id, user.id))
 
         caught = discord.Embed(
-            title=f"{rarity.emoji} {rarity.name} caught!",
+            title=f"{rarity.name} caught!",
             description=f"{user.mention} caught it in **{seconds:.2f}s**" + ("  ·  🆕 **New to their Dex!**" if is_new else ""),
             color=rarity.color,
         )
@@ -864,8 +967,7 @@ class LeashBot(commands.Bot):
         caught.add_field(name="XP", value=f"+{tier.xp}")
         caught.add_field(name="Dex", value=f"{found}/{DEX_TOTAL}")
         caught.set_footer(text=f"{user.display_name} now has {owned}× {rarity.name}", icon_url=user.display_avatar.url)
-        if spawn.message.embeds and spawn.message.embeds[0].image:
-            caught.set_thumbnail(url=spawn.message.embeds[0].image.url)
+        caught.set_thumbnail(url="attachment://spawn.png")  # the spawn card stays attached to the message
         try:
             await spawn.message.edit(embed=caught)
         except discord.HTTPException:
@@ -1011,25 +1113,24 @@ async def stop_cmd(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="forcespawn", description="Spawn an animal right now (admin)")
-@app_commands.describe(species="Optional: pick the animal", tier="Optional: pick the rarity tier")
+@app_commands.describe(animal="Optional: pick the animal", tier="Optional: pick a tier (a random animal from it)")
 @app_commands.choices(
-    species=[app_commands.Choice(name=f"{s.emoji} {s.name}", value=s.key) for s in SPECIES_LIST],
+    animal=[app_commands.Choice(name=f"{a.name} ({a.tier.label})", value=a.name) for a in ANIMALS],
     tier=[app_commands.Choice(name=t.label, value=i) for i, t in enumerate(TIERS)],
 )
 @app_commands.default_permissions(manage_guild=True)
 @app_commands.guild_only()
 async def forcespawn_cmd(
     interaction: discord.Interaction,
-    species: app_commands.Choice[str] | None = None,
+    animal: app_commands.Choice[str] | None = None,
     tier: app_commands.Choice[int] | None = None,
 ):
     if interaction.channel_id in bot.active:
         await interaction.response.send_message("There's already an animal here waiting to be caught!", ephemeral=True)
         return
-    chosen = SPECIES[species.value] if species else roll_species()
-    rarity = chosen.rarities[tier.value] if tier else roll_rarity(chosen)
-    await interaction.response.send_message(f"Spawning a {chosen.name.lower()}...", ephemeral=True)
-    await bot.spawn_animal(interaction.channel, rarity)
+    chosen = ANIMAL_BY_NAME[animal.value.lower()] if animal else roll_animal(tier.value if tier else None)
+    await interaction.response.send_message(f"Spawning a {chosen.name}...", ephemeral=True)
+    await bot.spawn_animal(interaction.channel, chosen)
 
 
 # ----- layout helpers ----- #
@@ -1061,40 +1162,10 @@ def roles_text(roles: list[discord.Role]) -> str:
 @app_commands.guild_only()
 async def collection_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
     user = user or interaction.user
+    await interaction.response.defer()
     caught = bot.db.collection(interaction.guild_id, user.id)
-    prof = bot.db.profile(interaction.guild_id, user.id)
-    if not caught:
-        await interaction.response.send_message(
-            f"{user.display_name}'s collection is empty. Catch an animal when one appears! 🐾",
-            ephemeral=user == interaction.user)
-        return
-    total = sum(caught.values())
-    score = sum(RARITY_LOOKUP[k].points * n for k, n in caught.items() if k in RARITY_LOOKUP)
-    found = sum(1 for k in caught if k in RARITY_LOOKUP)
-    fastest = bot.db.fastest(interaction.guild_id, user.id)
-    rank = bot.db.catch_rank(interaction.guild_id, user.id)
-
-    summary = [
-        f"**{total:,}** animals  ·  **{score:,}** score" + (f"  ·  rank **#{rank}**" if rank else ""),
-        f"📖 Dex **{found}/{DEX_TOTAL}**  {progress_bar(found / DEX_TOTAL)}",
-    ]
-    if fastest:
-        summary.append(f"⚡ Fastest catch **{fastest:.2f}s**")
-    embed = discord.Embed(title=f"🐾 {user.display_name}'s Collection", description="\n".join(summary), color=prof.color)
-    embed.set_thumbnail(url=user.display_avatar.url)
-    for s in SPECIES_LIST:
-        lines, s_found = [], 0
-        for r in s.rarities:
-            count = caught.get((s.key, r.name), 0)
-            if count:
-                s_found += 1
-                lines.append(f"{r.tier.icon} {r.emoji} **{r.name}**  ×{count}")
-            else:
-                lines.append(f"{r.tier.icon} 🔒 *??? ({r.tier.label})*")
-        embed.add_field(name=f"{s.emoji} {s.name}s  ·  {s_found}/{len(s.rarities)} found", value="\n".join(lines), inline=False)
-    if prof.favorite:
-        embed.set_footer(text=f"Favorite: {prof.favorite.name} ({prof.favorite.tier.label})")
-    await interaction.response.send_message(embed=embed)
+    png = await asyncio.to_thread(collection_png, user, caught, bot.db.profile(interaction.guild_id, user.id).color)
+    await interaction.followup.send(file=discord.File(io.BytesIO(png), filename="collection.png"))
 
 
 @bot.tree.command(name="leaderboard", description="Top players in this server")
@@ -1152,20 +1223,13 @@ async def leaderboard_cmd(interaction: discord.Interaction, board: app_commands.
     await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
-@bot.tree.command(name="dex", description="Every animal and rarity, with spawn chances")
+@bot.tree.command(name="dex", description="Every animal you can catch, by rarity")
+@app_commands.guild_only()
 async def dex_cmd(interaction: discord.Interaction):
-    embed = discord.Embed(
-        title="📖 Dex",
-        description="Every animal you can catch. Rarer tiers are worth more score and XP.",
-        color=0x795548,
-    )
-    for s in SPECIES_LIST:
-        lines = [
-            f"{r.tier.icon} {r.emoji} **{r.name}**  ·  {r.weight / TOTAL_WEIGHT:.1%}  ·  {r.points} score  ·  {r.tier.xp} XP"
-            for r in s.rarities
-        ]
-        embed.add_field(name=f"{s.emoji} {s.name}s  ·  type `{s.catch_word}`", value="\n".join(lines), inline=False)
-    await interaction.response.send_message(embed=embed)
+    await interaction.response.defer()
+    found = bot.db.caught_names(interaction.guild_id)
+    png = await asyncio.to_thread(dex_png, found)
+    await interaction.followup.send(file=discord.File(io.BytesIO(png), filename="dex.png"))
 
 
 @bot.tree.command(name="serverstats", description="How active this server is")
@@ -1219,7 +1283,7 @@ async def build_profile_card(guild: discord.Guild, member: discord.Member, small
         points=bot.db.points_balance(gid, uid), points_name=points_cfg.name,
         fastest=bot.db.fastest(gid, uid),
         dex_found=sum(1 for k in caught if k in RARITY_LOOKUP), dex_total=DEX_TOTAL,
-        favorite=(fav.name, fav.tier.label, fav.color) if fav else None,
+        favorite=(fav.name, fav.tier.label, fav.color, fav.sprite) if fav else None,
     )
     messages, voice = bot.db.activity_totals(gid, uid)
     if (gid, uid) in bot.voice_since:  # in voice right now: count the minutes not saved yet
@@ -1232,7 +1296,80 @@ async def build_profile_card(guild: discord.Guild, member: discord.Member, small
     return discord.File(io.BytesIO(png), filename="rank.png" if small else "profile.png")
 
 
-@bot.tree.command(name="profile", description="Your (or someone's) full profile card, with activity")
+# ----- the profile hub: one message with buttons to switch between cards ----- #
+COLOR_EMOJI = {
+    "Leash Orange": "🟧", "Sky Blue": "🟦", "Mint": "🟩", "Rose": "🌸", "Lavender": "🟪",
+    "Gold": "🟨", "Crimson": "🟥", "Lime": "🍏", "Teal": "🌊", "Snow": "⬜",
+}
+HUB_TABS = [("profile", "Profile", "🪪"), ("rank", "Rank card", "🏷️"), ("collection", "Collection", "🐾")]
+
+
+async def hub_file(guild: discord.Guild, member: discord.Member, tab: str) -> discord.File:
+    if tab == "collection":
+        caught = bot.db.collection(guild.id, member.id)
+        png = await asyncio.to_thread(collection_png, member, caught, bot.db.profile(guild.id, member.id).color)
+        return discord.File(io.BytesIO(png), filename="collection.png")
+    return await build_profile_card(guild, member, small=(tab == "rank"))
+
+
+class HubView(discord.ui.View):
+    """Buttons under a /profile message. Only the person who opened it can press them."""
+
+    def __init__(self, opener: discord.Member, target: discord.Member, tab: str = "profile"):
+        super().__init__(timeout=600)
+        self.opener, self.target, self.tab = opener, target, tab
+        self.message: discord.Message | None = None
+        self.build()
+
+    def build(self):
+        self.clear_items()
+        for key, label, emoji in HUB_TABS:
+            button = discord.ui.Button(label=label, emoji=emoji, row=0,
+                                       style=discord.ButtonStyle.primary if key == self.tab else discord.ButtonStyle.secondary)
+            button.callback = self.make_switch(key)
+            self.add_item(button)
+        if self.target.id == self.opener.id:
+            button = discord.ui.Button(label="Customize", emoji="🎨", style=discord.ButtonStyle.success, row=0)
+            button.callback = self.open_customize
+            self.add_item(button)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.opener.id:
+            return True
+        await interaction.response.send_message("This isn't your menu. Open your own with `/profile`! 🐾", ephemeral=True)
+        return False
+
+    def make_switch(self, tab: str):
+        async def switch(interaction: discord.Interaction):
+            self.tab = tab
+            self.build()
+            await interaction.response.defer()  # drawing can take a second
+            file = await hub_file(interaction.guild, self.target, tab)
+            await interaction.edit_original_response(attachments=[file], view=self)
+        return switch
+
+    async def open_customize(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        panel = CustomizeView(interaction.user, hub=self)
+        await interaction.followup.send(**await panel.render(interaction.guild), ephemeral=True)
+
+    async def refresh(self, guild: discord.Guild):
+        """Redraw the hub's picture (after a change in Customize)."""
+        if self.message and self.tab in ("profile", "rank"):
+            try:
+                await self.message.edit(attachments=[await hub_file(guild, self.target, self.tab)], view=self)
+            except discord.HTTPException:
+                pass
+
+    async def on_timeout(self):
+        if self.message:
+            try:
+                await self.message.edit(view=None)  # buttons disappear after 10 minutes of no use
+            except discord.HTTPException:
+                pass
+
+
+@bot.tree.command(name="profile", description="Your profile hub: profile card, rank card, collection and customizing")
 @app_commands.guild_only()
 async def profile_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
     user = user or interaction.user
@@ -1240,13 +1377,14 @@ async def profile_cmd(interaction: discord.Interaction, user: discord.Member | N
         await interaction.response.send_message("Bots don't have profiles. 🤖", ephemeral=True)
         return
     await interaction.response.defer()
+    view = HubView(interaction.user, user)
     try:
-        card = await build_profile_card(interaction.guild, user)
+        file = await hub_file(interaction.guild, user, "profile")
     except Exception:
         log.exception("Drawing the profile card failed")
         await interaction.followup.send("Something went wrong drawing that profile card. 😿")
         return
-    await interaction.followup.send(file=card)
+    view.message = await interaction.followup.send(file=file, view=view, wait=True)
 
 
 @bot.tree.command(name="rank", description="A small card with your (or someone's) level and rank")
@@ -1266,6 +1404,7 @@ async def rank_cmd(interaction: discord.Interaction, user: discord.Member | None
     await interaction.followup.send(file=card)
 
 
+# ----- customizing: drop-down menus, only visible to the person themselves ----- #
 def parse_color(text: str) -> int | None:
     text = text.strip()
     for name, value in NAMED_COLORS.items():
@@ -1280,84 +1419,150 @@ def parse_color(text: str) -> int | None:
     return None
 
 
-async def color_autocomplete(interaction: discord.Interaction, current: str):
-    return [app_commands.Choice(name=name, value=name) for name in NAMED_COLORS
-            if current.lower() in name.lower()][:25]
+class BioModal(discord.ui.Modal, title="Edit your bio"):
+    bio = discord.ui.TextInput(label="Bio (leave empty to remove it)", style=discord.TextStyle.paragraph,
+                               max_length=BIO_MAX, required=False)
+
+    def __init__(self, panel: "CustomizeView", current: str):
+        super().__init__()
+        self.panel = panel
+        self.bio.default = current
+
+    async def on_submit(self, interaction: discord.Interaction):
+        bot.db.set_profile(interaction.guild_id, interaction.user.id, bio=" ".join(str(self.bio.value).split()))
+        await self.panel.update(interaction, "✅ Bio saved!")
 
 
-async def theme_autocomplete(interaction: discord.Interaction, current: str):
-    level = level_info(bot.db.xp(interaction.guild_id, interaction.user.id))[0]
-    out = []
-    for t in THEMES:
-        if current.lower() in t.name.lower():
-            label = t.name if level >= t.unlock_level else f"🔒 {t.name} (level {t.unlock_level})"
-            out.append(app_commands.Choice(name=label, value=t.key))
-    return out[:25]
+class HexModal(discord.ui.Modal, title="Custom colour"):
+    hex_code = discord.ui.TextInput(label="Hex colour code", placeholder="#FF9F43", min_length=6, max_length=7)
 
+    def __init__(self, panel: "CustomizeView"):
+        super().__init__()
+        self.panel = panel
 
-async def favorite_autocomplete(interaction: discord.Interaction, current: str):
-    caught = bot.db.collection(interaction.guild_id, interaction.user.id)
-    rarities = sorted((RARITY_LOOKUP[k] for k in caught if k in RARITY_LOOKUP), key=lambda r: -r.tier_index)
-    return [
-        app_commands.Choice(name=f"{r.name} ({SPECIES[r.species].name}, {r.tier.label})", value=f"{r.species}:{r.name}")
-        for r in rarities if current.lower() in r.name.lower()
-    ][:25]
-
-
-@bot.tree.command(name="customize", description="Change your profile card: bio, colour, theme, favorite animal")
-@app_commands.describe(
-    bio=f"A short text about you (max {BIO_MAX} characters). Type - to remove it.",
-    color="Accent colour: pick one, or type a hex code like #FF9F43",
-    theme="Card background. More themes unlock as you level up.",
-    favorite="An animal you caught, shown on your card",
-)
-@app_commands.autocomplete(color=color_autocomplete, theme=theme_autocomplete, favorite=favorite_autocomplete)
-@app_commands.guild_only()
-async def customize_cmd(
-    interaction: discord.Interaction,
-    bio: app_commands.Range[str, 1, BIO_MAX] | None = None,
-    color: str | None = None,
-    theme: str | None = None,
-    favorite: str | None = None,
-):
-    gid, uid = interaction.guild_id, interaction.user.id
-    changes, problems = {}, []
-    if bio is not None:
-        changes["bio"] = "" if bio.strip() == "-" else " ".join(bio.split())
-    if color is not None:
-        value = parse_color(color)
+    async def on_submit(self, interaction: discord.Interaction):
+        value = parse_color(str(self.hex_code.value))
         if value is None:
-            problems.append(f"I don't know the colour `{color}`. Pick one from the list or use a hex code like `#FF9F43`.")
+            await self.panel.update(interaction, f"❌ `{self.hex_code.value}` isn't a colour code. Use 6 characters like `#FF9F43`.")
+            return
+        bot.db.set_profile(interaction.guild_id, interaction.user.id, color=value)
+        await self.panel.update(interaction, "✅ Colour saved!")
+
+
+class CustomizeView(discord.ui.View):
+    """The customize panel: a preview of your card with drop-downs for theme, colour and favorite."""
+
+    def __init__(self, user: discord.Member, hub: HubView | None = None):
+        super().__init__(timeout=600)
+        self.user, self.hub = user, hub
+
+    def build(self, guild_id: int):
+        self.clear_items()
+        prof = bot.db.profile(guild_id, self.user.id)
+        level = level_info(bot.db.xp(guild_id, self.user.id))[0]
+
+        themes = discord.ui.Select(placeholder="🖼️ Background theme", row=0, options=[
+            discord.SelectOption(
+                label=t.name, value=t.key, default=t.key == prof.theme,
+                emoji="🎨" if level >= t.unlock_level else "🔒",
+                description="Unlocked" if level >= t.unlock_level else f"Unlocks at level {t.unlock_level} (you're {level})",
+            ) for t in THEMES
+        ])
+        themes.callback = self.pick_theme
+        self.add_item(themes)
+
+        named = next((n for n, v in NAMED_COLORS.items() if v == prof.color), None)
+        colors = discord.ui.Select(placeholder="🎨 Accent colour", row=1, options=[
+            discord.SelectOption(label=n, value=n, emoji=COLOR_EMOJI.get(n), default=n == named) for n in NAMED_COLORS
+        ] + [discord.SelectOption(label="Custom colour…", value="custom", emoji="✏️",
+                                  description=f"Your own hex code (now #{prof.color:06X})" if not named else "Type a hex code like #FF9F43",
+                                  default=named is None)])
+        colors.callback = self.pick_color
+        self.add_item(colors)
+
+        caught = bot.db.collection(guild_id, self.user.id)
+        animals = sorted((RARITY_LOOKUP[k] for k in caught if k in RARITY_LOOKUP), key=lambda a: (-a.tier_index, a.name))[:24]
+        if animals:
+            options = [discord.SelectOption(label="No favorite", value="none", emoji="➖", default=prof.favorite is None)]
+            options += [discord.SelectOption(
+                label=a.name, value=a.name, emoji=a.emoji, default=prof.favorite is not None and prof.favorite.name == a.name,
+                description=f"{a.tier.label} {SPECIES[a.species].name.lower()}  ·  you have {caught[(a.species, a.name)]}",
+            ) for a in animals]
+            fav = discord.ui.Select(placeholder="⭐ Favorite animal", row=2, options=options)
+            fav.callback = self.pick_favorite
         else:
-            changes["color"] = value
-    if theme is not None:
-        t = THEME_LOOKUP.get(theme) or next((x for x in THEMES if x.name.lower() == theme.lower()), None)
-        level = level_info(bot.db.xp(gid, uid))[0]
-        if not t:
-            problems.append(f"There's no theme called `{theme}`.")
-        elif level < t.unlock_level:
-            problems.append(f"🔒 **{t.name}** unlocks at level {t.unlock_level} (you're level {level}).")
-        else:
-            changes["theme"] = t.key
-    if favorite is not None:
-        species_key, _, rarity_name = favorite.partition(":")
-        rarity = RARITY_LOOKUP.get((species_key, rarity_name))
-        if not rarity or not bot.db.catch_count(gid, uid, rarity):
-            problems.append("You can only pick an animal you've caught. Choose one from the list.")
-        else:
-            changes["fav_species"], changes["fav_rarity"] = rarity.species, rarity.name
-    if not changes and not problems:
-        await interaction.response.send_message(
-            "Fill in at least one option: `bio`, `color`, `theme` or `favorite`.", ephemeral=True)
-        return
-    if changes:
-        bot.db.set_profile(gid, uid, **changes)
-    await interaction.response.defer(ephemeral=True)
-    card = await build_profile_card(interaction.guild, interaction.user)
-    text = "✅ Profile updated! Here's how it looks now (only you can see this):" if changes else ""
-    if problems:
-        text = (text + "\n" if text else "") + "\n".join(problems)
-    await interaction.followup.send(text, file=card, ephemeral=True)
+            fav = discord.ui.Select(placeholder="⭐ Favorite animal: catch one first!", row=2, disabled=True,
+                                    options=[discord.SelectOption(label="Nothing caught yet", value="none")])
+        self.add_item(fav)
+
+        bio = discord.ui.Button(label="Edit bio", emoji="✏️", style=discord.ButtonStyle.secondary, row=3)
+        bio.callback = self.edit_bio
+        self.add_item(bio)
+        done = discord.ui.Button(label="Done", emoji="✅", style=discord.ButtonStyle.success, row=3)
+        done.callback = self.done
+        self.add_item(done)
+
+    async def render(self, guild: discord.Guild, note: str = "") -> dict:
+        """Everything for sending or editing the panel message."""
+        self.build(guild.id)
+        card = await build_profile_card(guild, self.user)
+        text = "**🎨 Customize your profile**\nPick from the menus below. The preview updates straight away (only you can see this)."
+        if note:
+            text += f"\n\n{note}"
+        return {"content": text, "file": card, "view": self}
+
+    async def update(self, interaction: discord.Interaction, note: str = ""):
+        await interaction.response.defer()
+        parts = await self.render(interaction.guild, note)
+        await interaction.edit_original_response(content=parts["content"], attachments=[parts["file"]], view=self)
+        if self.hub:
+            await self.hub.refresh(interaction.guild)
+
+    async def pick_theme(self, interaction: discord.Interaction):
+        key = interaction.data["values"][0]
+        theme = THEME_LOOKUP[key]
+        level = level_info(bot.db.xp(interaction.guild_id, interaction.user.id))[0]
+        if level < theme.unlock_level:
+            await self.update(interaction, f"🔒 **{theme.name}** unlocks at level {theme.unlock_level}. You're level {level}, keep going!")
+            return
+        bot.db.set_profile(interaction.guild_id, interaction.user.id, theme=key)
+        await self.update(interaction, f"✅ Theme set to **{theme.name}**!")
+
+    async def pick_color(self, interaction: discord.Interaction):
+        choice = interaction.data["values"][0]
+        if choice == "custom":
+            await interaction.response.send_modal(HexModal(self))
+            return
+        bot.db.set_profile(interaction.guild_id, interaction.user.id, color=NAMED_COLORS[choice])
+        await self.update(interaction, f"✅ Colour set to **{choice}**!")
+
+    async def pick_favorite(self, interaction: discord.Interaction):
+        choice = interaction.data["values"][0]
+        if choice == "none":
+            bot.db.set_profile(interaction.guild_id, interaction.user.id, fav_species=None, fav_rarity=None)
+            await self.update(interaction, "✅ Favorite removed.")
+            return
+        animal = ANIMAL_BY_NAME.get(choice.lower())
+        if animal is None or bot.db.catch_count(interaction.guild_id, interaction.user.id, animal) == 0:
+            await self.update(interaction, "❌ You can only pick an animal you've caught.")
+            return
+        bot.db.set_profile(interaction.guild_id, interaction.user.id, fav_species=animal.species, fav_rarity=animal.name)
+        await self.update(interaction, f"✅ **{animal.name}** is now your favorite!")
+
+    async def edit_bio(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(BioModal(self, bot.db.profile(interaction.guild_id, interaction.user.id).bio))
+
+    async def done(self, interaction: discord.Interaction):
+        self.stop()
+        await interaction.response.edit_message(content="✅ All saved! Show it off with `/profile`.", view=None)
+
+
+@bot.tree.command(name="customize", description="Change your profile card with menus: theme, colour, favorite and bio")
+@app_commands.guild_only()
+async def customize_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    panel = CustomizeView(interaction.user)
+    await interaction.followup.send(**await panel.render(interaction.guild), ephemeral=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1464,7 +1669,7 @@ async def help_cmd(interaction: discord.Interaction):
         color=DEFAULT_ACCENT,
     )
     embed.add_field(name="🐾 Catching", value="`/collection` your animals\n`/dex` every animal and its chance\n`/leaderboard` catches, levels, points, messages, voice", inline=True)
-    embed.add_field(name="🪪 Profile", value="`/profile` full card + activity\n`/rank` small card\n`/customize` bio, colour, theme, favorite\n`/levels rewards list` what levels unlock\n`/serverstats` server activity", inline=True)
+    embed.add_field(name="🪪 Profile", value="`/profile` your hub: cards, collection, customize\n`/rank` small card\n`/customize` menus for theme, colour, favorite, bio\n`/levels rewards list` what levels unlock\n`/serverstats` server activity", inline=True)
     embed.add_field(name="⭐ Points", value="`/points give` thank someone\n`/points balance`\n`/points leaderboard`\n`/points history`", inline=True)
     embed.add_field(name="🛠️ Admins", value="`/setup` `/stop` `/forcespawn`\n`/points config` `/points rewards` `/points add` `/points remove`\n"
                                            "`/levels settings` `/levels rewards` `/levels set`", inline=False)

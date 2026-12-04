@@ -1,6 +1,6 @@
 # 🐾 Leashbot
 
-Wild animals show up in a channel of your Discord server. The first person to type the animal's catch word (`woof` for a dog) catches it. Rarer animals are worth more points.
+Wild animals show up in a channel of your Discord server. The first person to type the catch word (`woof` for a dog, `meow` for a cat) catches it. There are 22 pixel-art animals in 7 rarity tiers, from Common (50%) to Secret (0.1%).
 
 *Leashbot used to be called Dog Bot.*
 
@@ -9,27 +9,29 @@ Wild animals show up in a channel of your Discord server. The first person to ty
 ## Commands
 | Command | What it does |
 |---|---|
-| `/setup [channel]` | Makes dogs start spawning in a channel (admins only) |
+| `/setup [channel]` | Makes animals start spawning in a channel (admins only) |
 | `/stop` | Stops spawning in this server (admins only) |
-| `/forcespawn [species] [tier]` | Spawns an animal right away (admins only, useful for testing) |
-| `/collection [user]` | Shows the animals you or someone else caught, and your Dex progress |
+| `/forcespawn [animal] [tier]` | Spawns an animal right away (admins only, useful for testing) |
+| `/collection [user]` | An image of the animals you or someone else caught, and your Dex progress |
 | `/leaderboard [board]` | Top 10 by catches, levels, points, messages or voice time |
-| `/dex` | Lists every animal and rarity with its spawn chance |
+| `/dex` | An image of every animal by tier, with spawn chances |
 | `/help` | Shows every command |
 
 ### Profiles and levels
-Everyone earns XP in the server by chatting, catching animals and receiving points, and levels up. The bot also counts messages and voice time (never message text). `/profile` shows it all on a big card; `/rank` is the small version.
+Everyone earns XP in the server by chatting, catching animals and receiving points, and levels up. The bot also counts messages and voice time (never message text). `/profile` opens your **hub**: the big card, with buttons to switch to the rank card or your collection, and to customize your card with drop-down menus.
 
 ![Example profile card](docs/profile-example.png)
 
 ![Example rank card](docs/rank-example.png)
 
+![The Dex](docs/dex-example.png)
+
 | Command | What it does |
 |---|---|
-| `/profile [user]` | The big profile card: level, XP bar, bio, favorite animal, stats and activity (messages, voice time, streak, 30-day chart) |
+| `/profile [user]` | The hub: big profile card (level, XP bar, bio, favorite animal, stats, activity) with buttons for the rank card, collection and Customize |
 | `/rank [user]` | The small card: level, rank and XP bar |
 | `/serverstats` | How active the server is: messages, voice time, active members, top chatters |
-| `/customize` | Changes your bio, accent colour, background theme and favorite animal |
+| `/customize` | Menus to change your background theme, accent colour, favorite animal and bio |
 | `/levels rewards list` | Shows which roles and themes you unlock at which level |
 | `/levels settings` | Chat XP on/off, where level-up messages go (admins only) |
 | `/levels rewards add` / `remove` | Gives a role automatically at a level (admins only) |
@@ -49,9 +51,18 @@ Members can also give each other points for anything: helping out, winning a gam
 | `/points config show` / `set` | Name, emoji, daily limit, cooldown, who can give, reactions (admins only) |
 | `/points rewards add` / `remove` | Sets up reward roles (admins only) |
 
-More animals than dogs are on the way: each animal is a "species" with its own catch word. See [How it works](docs/HOW-IT-WORKS.md) for how to add one.
+### Animals
+| Tier | Chance | Animals |
+|---|---|---|
+| ⚪ Common | 50% | Labrador, Beagle, Pug, Tabby, Black Cat, Ginger Cat |
+| 🟢 Uncommon | 25% | Husky, Corgi, Siamese, Persian |
+| 🔵 Rare | 13% | Samoyed, Shiba Inu, Maine Coon, Sphynx |
+| 🟣 Epic | 7% | Tibetan Mastiff, Snow Leopard |
+| 🟡 Legendary | 4% | Grey Wolf, Lion |
+| 🔴 Mythic | 0.9% | Cerberus Pup, Nine-Tailed Cat |
+| 🌈 Secret | 0.1% | ??? |
 
-Rarities, from most to least common: Mutt, Puppy, Good Boy, Fluffy, Husky, Sparkle Shiba, Royal Corgi, Rainbow Doggo, Cosmic Hound (0.1% chance). Each spawn shows a random real dog photo from the free [dog.ceo](https://dog.ceo/dog-api/) API.
+To add an animal, see [How it works](docs/HOW-IT-WORKS.md).
 
 ---
 
@@ -94,8 +105,8 @@ docker run -d --name leashbot --restart unless-stopped --env-file .env -v leashb
 
 ## Ideas for next features
 - Catch cooldowns, or a "wrong word" penalty
-- Achievements (catch your first Cosmic Hound, catch a dog in under 1 second…)
-- Trading or gifting dogs between players
+- Achievements (catch your first Secret, catch an animal in under 1 second…)
+- Trading or gifting animals between players
 - Treats or a shop that spends points to raise rare spawn odds
-- Dog names and breeds pulled from the photo
+- More species (birds, foxes…) with their own catch word
 - Points: a shop to spend them on, small points for being active in chat, and a weekly "top of the week" announcement

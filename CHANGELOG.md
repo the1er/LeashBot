@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-04: pixel-art animals, profile hub and customize menus (on `beta`)
+**Animals**
+- **22 pixel-art animals** replace the old one-dog-per-tier system: 12 dogs and 10 cats. Dogs are caught with `woof`, cats with `meow`.
+- **7 tiers** instead of 9: Common 50%, Uncommon 25%, Rare 13%, Epic 7%, Legendary 4%, Mythic 0.9%, Secret 0.1%
+- Spawns show a **spawn card** with the sprite in its tier's style (Legendary and up glow, Secret has a rainbow border). The random dog photos are gone.
+- `/collection` and `/dex` are now **images**: a grid of cards per tier. Animals you don't have are silhouettes; Secret animals stay `???` in the Dex until someone in the server catches one.
+- `/forcespawn` lets admins pick a specific animal or a tier
+- Old catches are **renamed automatically** to the new animals (Mutt → Pug, Cosmic Hound → Cerberus Pup, etc.), keeping the counts. Catch scores are recalculated with the new tiers.
+
+**Profile hub**
+- `/profile` is now a **hub**: the big card with buttons to switch to the rank card, your collection, or Customize. Only the person who opened it can press the buttons.
+- **Customize with menus** instead of typing: drop-downs for theme (locked ones show 🔒), colour (or a custom hex code in a small form) and favorite animal; a form for the bio. The preview updates straight away.
+- Your favorite animal's sprite shows on your profile card
+
+**Technical**
+- New folder `assets/sprites/` (one 24×24 PNG per animal), copied in by the Dockerfile
+- `cards.py` draws the spawn card, collection and Dex
+
 ## 2026-12-04: big and small profiles, activity tracking (on `beta`)
 - `/profile` is now the **big card**: everything from before, plus an activity section with all-time messages, voice time, a **daily streak** and a **30-day chart** of messages per day
 - New `/rank`: a **small card** with name, rank, level, XP bar, messages, streak and animals

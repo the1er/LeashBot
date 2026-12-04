@@ -1,6 +1,6 @@
 # How Leashbot works
 
-> Leashbot used to be called Dog Bot. It's being turned into an all-round animal-catching bot. Dogs are still the only animal for now, but the code is ready for more (see *Rarity tiers and species* below).
+> Leashbot used to be called Dog Bot. It's now an animal-catching bot with 22 dogs and cats (see *Tiers and animals* below).
 
 This page explains the code and the hosting setup. It's for anyone (including future you) who wants to understand or change the bot.
 
@@ -26,10 +26,11 @@ The **token is never on GitHub**. It lives in Railway's *Variables* and in your 
 | File | Purpose |
 |---|---|
 | `bot.py` | The whole bot (see below) |
-| `cards.py` | Draws the `/profile` card image, and lists the profile **themes** (see *Profiles* below) |
-| `assets/fonts/` | The Inter font used on the profile card, with its free license (`OFL.txt`) |
+| `cards.py` | Draws all the images: the profile and rank cards, the spawn card, `/collection` and `/dex`. Also lists the profile **themes** (see *Profiles* below) |
+| `assets/fonts/` | The Inter font used on the images, with its free license (`OFL.txt`) |
+| `assets/sprites/` | One 24×24 pixel-art PNG per animal. The bot enlarges them without blurring. |
 | `requirements.txt` | Python libraries to install: `discord.py`, `python-dotenv`, `pillow` (for drawing images) |
-| `Dockerfile` | The recipe Railway uses: Python 3.13, install the libraries, copy `bot.py`, `cards.py` and the fonts, run `bot.py` |
+| `Dockerfile` | The recipe Railway uses: Python 3.13, install the libraries, copy `bot.py`, `cards.py`, the fonts and the sprites, run `bot.py` |
 | `.env.example` | A template listing every setting. Copy it to `.env` for local use. |
 | `.env` | **Your secrets** (not in Git). Only exists on your PC. |
 | `.gitignore` | Keeps `.env`, the database and other junk out of Git |
@@ -49,35 +50,37 @@ The file is split into sections, top to bottom:
    | `DISCORD_TOKEN` | required | The bot's login. Quotes and spaces around it are ignored. |
    | `DEV_GUILD_ID` | empty | If set, slash commands sync instantly to this one server |
    | `MIN_SPAWN_SECONDS` / `MAX_SPAWN_SECONDS` | 120 / 600 | Random wait between spawns |
-   | `CATCH_WORD` | `woof` | What players type to catch a **dog** (other species set their own word in `SPECIES_LIST`) |
+   | `CATCH_WORD` | `woof` | What players type to catch a **dog** |
+   | `CAT_CATCH_WORD` | `meow` | What players type to catch a **cat** |
    | `DB_PATH` | `dogbot.db` (`/data/dogbot.db` in Docker) | Where the database file lives. It's still called `dogbot.db` on purpose: a new file name would mean an empty database. |
 
-2. **Rarity tiers and species.** The bot isn't dog-only anymore. Every animal is a *species*, and they all share the same 9 rarity **tiers**:
+2. **Tiers and animals.** There are **22 animals** (dogs and cats) in **7 rarity tiers**. Each animal has its own 24×24 pixel-art sprite in `assets/sprites/`.
 
-   | Tier | Icon | Chance | Catch score | XP | Dog name |
-   |---|---|---|---|---|---|
-   | Common | ⚪ | 45% | 1 | 10 | 🐕 Mutt |
-   | Uncommon | 🟢 | 25% | 2 | 15 | 🐶 Puppy |
-   | Rare | 🔵 | 15% | 5 | 25 | 🦮 Good Boy |
-   | Super Rare | 💠 | 8% | 10 | 35 | 🐩 Fluffy |
-   | Epic | 🟣 | 4% | 25 | 50 | 🐺 Husky |
-   | Mythic | 🔮 | 1.8% | 50 | 75 | ✨ Sparkle Shiba |
-   | Legendary | 🌟 | 0.8% | 100 | 100 | 👑 Royal Corgi |
-   | Rainbow | 🌈 | 0.3% | 250 | 150 | 🌈 Rainbow Doggo |
-   | Cosmic | 🌌 | 0.1% | 1000 | 250 | 🌌 Cosmic Hound |
+   | Tier | Icon | Chance | Catch score | XP | Dogs | Cats |
+   |---|---|---|---|---|---|---|
+   | Common | ⚪ | 50% | 1 | 10 | Labrador, Beagle, Pug | Tabby, Black Cat, Ginger Cat |
+   | Uncommon | 🟢 | 25% | 3 | 20 | Husky, Corgi | Siamese, Persian |
+   | Rare | 🔵 | 13% | 10 | 35 | Samoyed, Shiba Inu | Maine Coon, Sphynx |
+   | Epic | 🟣 | 7% | 25 | 60 | Tibetan Mastiff | Snow Leopard |
+   | Legendary | 🟡 | 4% | 75 | 100 | Grey Wolf | Lion |
+   | Mythic | 🔴 | 0.9% | 250 | 175 | Cerberus Pup | Nine-Tailed Cat |
+   | Secret | 🌈 | 0.1% | 1000 | 300 | Russel (the dev dog) | Cosmic Cat |
 
-   The chance, catch score, icon and XP live in `TIERS`. Legendary and rarer spawns get a 🚨 alert (`HYPE_TIER`). Each species gives the 9 tiers its own names and emojis, so a Common dog is a "Mutt" and a Common cat could be an "Alley Cat".
+   A spawn first picks a **tier** (by the chances above), then a random animal from that tier. The chance on the spawn card is the tier's chance divided by the number of animals in it.
 
-   When a spawn happens, the bot first picks a species (all equally likely), then a tier.
+   The tier settings live in `TIERS`; Legendary and rarer get a 🚨 alert (`HYPE_TIER`) and a glowing card, and Secret cards get a rainbow border. Secret animals stay `???` in `/dex` until someone in the server has caught one.
 
-   **Adding a new animal** means adding one entry to `SPECIES_LIST` in `bot.py`:
-   ```python
-   make_species("cat", "Cat", "cats", "🐱", "meow", [
-       ("Alley Cat", "🐈"), ("Kitten", "🐱"), ("Tabby", "🐯"), ("Fluffball", "☁️"), ("Black Cat", "🐈‍⬛"),
-       ("Sparkle Siamese", "✨"), ("Royal Persian", "👑"), ("Rainbow Kitty", "🌈"), ("Cosmic Cat", "🌌"),
-   ]),
-   ```
-   The parts are: a **key** (`"cat"`, saved in the database, so never change it once people have caught some), the name, the plural, an emoji, the **catch word**, and exactly 9 rarity names from Common to Cosmic. Only dogs have a photo source so far (`random_image`). Other animals spawn without a picture until one is added.
+   To catch, type the animal's **catch word**: `woof` for dogs, `meow` for cats (change them with the `CATCH_WORD` and `CAT_CATCH_WORD` variables).
+
+   **Adding an animal:**
+   1. Draw a 24×24 PNG with a transparent background and save it as `assets/sprites/<name>.png` (lowercase, spaces become `_`, e.g. `golden_retriever.png`).
+   2. Add one line to `ANIMALS_RAW` in `bot.py`: species, name, emoji, tier, and optionally a label for the card (Russel says "DEV DOG" instead of "DOG"):
+      ```python
+      ("dog", "Golden Retriever", "🦮", "Rare"),
+      ```
+   The name is saved in the database, so don't rename an animal once people have caught it. A new **species** (like birds) also needs an entry in `SPECIES_INFO` with its own catch word.
+
+   **Old dog names.** Before the sprites, there was one dog per tier with made-up names. When the bot starts, it renames those catches to the new animals, adding the counts together if someone already has the new one (`LEGACY_DOGS` in `bot.py`): Mutt → Pug, Puppy → Beagle, Good Boy → Labrador, Fluffy → Samoyed, Husky stays Husky, Sparkle Shiba → Shiba Inu, Royal Corgi → Corgi, Rainbow Doggo → Grey Wolf, Cosmic Hound → Cerberus Pup. Favorites on profiles are renamed too. Catch scores are calculated from the new tiers, so they change a bit.
 
 3. **Database** (`Database` class, SQLite). The animal-catching part has three tables:
    - `guild_config` stores which channel each server uses for spawns
@@ -89,8 +92,8 @@ The file is split into sections, top to bottom:
    - **Levels and profiles** have four more: `levels` (each player's total XP per server), `level_config` (per-server level settings), `level_reward_roles` and `profiles` (bio, colour, theme, favorite animal). Also created automatically.
 
 4. **The bot** (`LeashBot` class):
-   - **`spawn_loop`** runs every 15 seconds. For each configured channel with no dog waiting, it checks whether that channel's random timer has run out, then calls `spawn_dog`.
-   - **`spawn_animal`** picks a species and a rarity, grabs a photo (for dogs: a random one from the free [dog.ceo](https://dog.ceo/dog-api/) API), and posts the "A wild … appeared!" card.
+   - **`spawn_loop`** runs every 15 seconds. For each configured channel with no dog waiting, it checks whether that channel's random timer has run out, then calls `spawn_animal`.
+   - **`spawn_animal`** picks an animal and posts "A wild … appeared!" with a **spawn card** image: the sprite in its tier's card style, the chance and the reward. The images are drawn once and then kept in memory.
    - **`on_message`** runs for every message. If it's the waiting animal's catch word (`woof` for a dog), the animal is removed from the waiting list immediately, so only the first person wins, and **`handle_catch`** saves it, changes the card to "caught by X in 3.21s" (with score, XP and Dex progress), and schedules the next spawn. Any other message gives chat XP (at most once a minute per person).
    - Every message (from a person, in a server) adds 1 to that person's message count for today.
    - **`on_voice_state_update`** notices people joining and leaving voice; **`voice_loop`** saves voice time every 5 minutes (see *Activity* below).
@@ -103,14 +106,14 @@ The file is split into sections, top to bottom:
    |---|---|---|
    | `/setup [channel]` | Manage Server | Start spawning in a channel (the first animal arrives in 10–30s) |
    | `/stop` | Manage Server | Stop spawning in this server |
-   | `/forcespawn [species] [tier]` | Manage Server | Spawn an animal right now; both options are optional |
-   | `/collection [user]` | Everyone | Your collection per species: every rarity (🔒 if not found yet), Dex progress, score and fastest catch |
+   | `/forcespawn [animal] [tier]` | Manage Server | Spawn an animal right now; pick an animal, a tier (random animal from it) or neither |
+   | `/collection [user]` | Everyone | An image of every animal: the ones you have in colour with ×count, the rest as dark silhouettes |
    | `/leaderboard [board]` | Everyone | Top 10 by catch score (default), level, points, messages (7 days) or voice time (7 days), plus your own rank |
-   | `/dex` | Everyone | Every species and rarity, with chances, score, XP and catch words |
-   | `/profile [user]` | Everyone | The big profile card image, see *Profiles* below |
+   | `/dex` | Everyone | An image of all 22 animals by tier, with each tier's chance (Secret ones stay ??? until someone here catches one) |
+   | `/profile [user]` | Everyone | The **profile hub**: the big card with buttons for the rank card, collection and Customize, see *Profiles* below |
    | `/rank [user]` | Everyone | The small card: level, rank and XP bar |
    | `/serverstats` | Everyone | Server activity: today, 7 and 30 days |
-   | `/customize` | Everyone | Change your own profile card |
+   | `/customize` | Everyone | Opens the customize menus directly |
    | `/help` | Everyone | Every command |
    | `/points ...` | Everyone / admins | The points system, see below |
    | `/levels ...` | Everyone / admins | Level settings and rewards, see *Levels* below |
@@ -174,13 +177,25 @@ There are two cards, both drawn by `cards.py` in the person's colour and theme:
 - **`/profile` (big):** avatar, level and XP bar, rank, Dex progress, bio, favorite animal, four stats (animals, catch score, points, fastest catch; the points label uses the server's own points name), and an **activity** section: all-time messages, voice time, streak and a chart of messages per day over the last 30 days. Today's bar is a bit brighter.
 - **`/rank` (small):** avatar, name, rank, level, XP bar, and messages, streak and animals in one line.
 
-With `/customize`, everyone sets (only fill in what you want to change):
-- **bio**: up to 150 characters; `-` removes it
-- **color**: one of 10 named colours, or any hex code like `#FF9F43`. Used for the avatar ring, level badge, XP bar and your embeds.
-- **theme**: the card background
-- **favorite**: an animal you've caught (the list only shows yours)
+**The hub.** `/profile` posts the big card with buttons underneath:
 
-You see a private preview of your card after every change.
+| Button | Shows |
+|---|---|
+| 🪪 Profile | The big card |
+| 🏷️ Rank card | The small card |
+| 🐾 Collection | The collection image |
+| 🎨 Customize | Opens the customize menus (only on your own profile) |
+
+Pressing a button swaps the picture in the same message. Only the person who ran `/profile` can press the buttons; anyone else gets a private "open your own with /profile". After 10 minutes without use the buttons disappear (run `/profile` again). Code: `HubView` in `bot.py`.
+
+**Customizing.** The 🎨 button (or `/customize`) opens a private panel with a preview of your card and drop-down menus:
+- **Background theme**: all 8 themes; locked ones show 🔒 and the level they unlock at
+- **Accent colour**: 10 named colours, or *Custom colour…*, which opens a small form for a hex code like `#FF9F43`. Used for the avatar ring, level badge, XP bar and your embeds.
+- **Favorite animal**: up to 24 of your caught animals, rarest first, or *No favorite*. Its sprite shows on your card.
+- **✏️ Edit bio** opens a form (up to 150 characters; leave it empty to remove the bio)
+- **✅ Done** closes the panel
+
+Every choice is saved immediately: the preview updates, and so does the hub message if you opened it from there. Code: `CustomizeView`, `BioModal` and `HexModal` in `bot.py`.
 
 **Themes** (in `THEMES` in `cards.py`):
 
