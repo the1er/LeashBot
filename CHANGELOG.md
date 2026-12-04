@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-04: beta test bot
+- Added a second bot, **Leashbot Beta**, for trying out changes in a private test server before they reach the real bot
+- New `beta` branch on GitHub, deployed by a new Railway environment `beta` with its own token and its own Volume
+- Workflow: change `beta` → test → merge `beta` into `main`
+- Documented the setup and the Discord invite settings in `docs/HOSTING.md`, with new troubleshooting entries (everything happens twice, wrong branch, shared Volume)
+
 ## 2026-12-04: points system
 **Bot**
 - New `/points` commands: a general points system where members give each other points for anything (helping, winning a game, a good meme…). These points are separate from the points you get for catching animals.

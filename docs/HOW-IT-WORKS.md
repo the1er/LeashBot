@@ -17,6 +17,7 @@ This page explains the code and the hosting setup. It's for anyone (including fu
 | **GitHub** (`the1er/leashbot`, formerly `the1er/Dogbot`) | Online storage for code, with full history | Every change is a *commit*, so we can see what changed and go back. Railway watches it for updates. |
 | **Railway** | A computer in the cloud | Builds the bot from the `Dockerfile`, runs it 24/7, restarts it if it crashes, and redeploys on every push to `main` |
 | **Railway Volume** (`/data`) | A disk attached to the Railway server | Keeps `dogbot.db`, so catches survive restarts and updates |
+| **Beta** (Railway environment `beta` + the *Leashbot Beta* bot) | A second, separate copy for testing | Runs the `beta` branch in a private test server, with its own token and database. Changes are tested there before they go to `main`. See [HOSTING.md](HOSTING.md#beta-a-separate-test-bot-set-up-2026-12-04). |
 
 The **token is never on GitHub**. It lives in Railway's *Variables* and in your local `.env` file. `.gitignore` keeps it out of the repo.
 

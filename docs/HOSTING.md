@@ -12,6 +12,41 @@ The bot is deployed from GitHub repo `the1er/leashbot` (formerly `the1er/Dogbot`
 
 **Checking on it:** Railway → your bot's service → Deployments → *View logs*. A healthy start ends with `Logged in as …`.
 
+## Beta: a separate test bot (set up 2026-12-04)
+Changes are tried out on a **second bot** first, so the real bot and everyone's real catches and points are never at risk.
+
+```
+beta branch ──▶ Railway "beta" environment ──▶ Leashbot Beta ──▶ private test server
+main branch ──▶ Railway "production"       ──▶ Leashbot      ──▶ the real servers
+```
+
+**The workflow:**
+1. New changes go to the `beta` branch on GitHub. Railway's beta environment deploys them to Leashbot Beta.
+2. Try them out in the private test server.
+3. When everything works, merge `beta` into `main` (on GitHub: a pull request from `beta` to `main` → Merge). Production updates within about a minute.
+
+**1. The beta bot in the Discord Developer Portal** (a separate application, "Leashbot Beta"):
+- **Bot** tab: Reset Token and copy it (this is the beta token, never mix it up with the real one). Turn on **Message Content Intent** → Save.
+- **Installation** tab: Guild Install only.
+- **OAuth2 → URL Generator:**
+  - Scopes: tick only **`bot`** and **`applications.commands`**. Leave the rest, and *Redirects* above it, alone: those are for websites that log people in, not for bots.
+  - Bot Permissions (appears after ticking `bot`): **View Channels**, **Send Messages**, **Embed Links**, **Read Message History**, **Manage Roles**. Together that's permissions number `268520448`, the same as the real bot.
+  - Open the Generated URL and invite the bot **only to the private test server**.
+- In the test server: Server Settings → Roles, drag the beta bot's role above any role you want to use as a points reward.
+
+**2. The beta environment in Railway:**
+1. In the project, open the environment menu at the top → **New Environment** → name it `beta` (duplicating production is fine).
+2. In the beta environment, open the bot service → Settings → **Source**: set the branch to `beta`.
+3. **Variables** (beta environment only):
+   - `DISCORD_TOKEN` = the **beta** bot's token
+   - `DEV_GUILD_ID` = the test server's ID (commands then appear instantly). Copy it with Developer Mode on: right-click the server → Copy Server ID.
+4. Make sure the beta service has **its own Volume** at `/data`, so test data never mixes with the real data.
+5. Deploy, and check the logs for `Logged in as Leashbot Beta…`.
+
+**Cost:** the beta bot uses about as much as the real one. Keep an eye on Railway's usage page. To save money, you can remove the beta service's deployment when you're not testing, and redeploy when you are.
+
+⚠️ **Never put the real bot's token in the beta environment** (or the other way round). Two copies with the same token make every animal spawn and get caught twice.
+
 ## Running on your PC (testing)
 Windows, Python 3.13+ (start it with `py`):
 ```
@@ -39,4 +74,8 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | `/points rewards add` says *"I can't hand out …"*, or the log says `Missing Manage Roles` | The bot may not give that role | Server Settings → Roles: give the bot's role **Manage Roles** and drag it **above** the reward roles. (Or re-invite it with permissions `268520448`.) |
 | Reacting with ⭐ doesn't give a point | Reactions are off, a different emoji is set, or a rule blocks it (own message, daily limit, cooldown) | Check `/points config show`. Rule-breaking reactions are ignored without a message; `/points give` tells you why. |
 | `/points` doesn't show up, or shows old options | Discord hasn't refreshed the commands yet | Press Ctrl+R in Discord, wait a few minutes, or set `DEV_GUILD_ID` |
+| Everything happens twice (two spawns, double replies) | Two copies are running with the **same token** (beta and production, or your PC and Railway) | Each copy needs its own bot: beta uses the Leashbot Beta token only. Check `DISCORD_TOKEN` in each Railway environment. |
+| The beta bot runs old code, or the real bot got a beta change | An environment follows the wrong branch | Railway → that environment → service → Settings → Source: beta follows `beta`, production follows `main` |
+| Test catches show up in the real server, or the beta bot sees real data | Both environments share one Volume | Give the beta service its own Volume at `/data` |
+| *"Integration requires code grant"* when inviting the bot | "Requires OAuth2 Code Grant" is turned on | Developer Portal → Bot tab: turn it off |
 | `PyNaCl is not installed` / `davey is not installed` warnings | Voice libraries aren't installed | Harmless. Ignore them, since the bot doesn't use voice. |
