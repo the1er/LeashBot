@@ -5,6 +5,8 @@ Every animal type (dog, cat, ...) is a "species" in the SPECIES list below, with
 catch word ("woof" for dogs). Type the catch word when an animal appears to catch it.
 """
 
+import asyncio
+import io
 import logging
 import os
 import random
@@ -17,6 +19,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
+
+from cards import DEFAULT_THEME, THEME_LOOKUP, THEMES, ProfileData, render_profile
 
 load_dotenv()
 
@@ -39,22 +43,25 @@ log = logging.getLogger("leashbot")
 class Tier:
     label: str
     weight: int   # relative spawn chance (all weights add up to 1000)
-    points: int   # leaderboard score
+    points: int   # catch score (the /leaderboard "Catches" board)
     color: int    # embed colour
+    icon: str     # shown next to the tier name
+    xp: int       # level XP for catching one
 
 
 TIERS = [
-    Tier("Common",     450, 1,    0x9E9E9E),
-    Tier("Uncommon",   250, 2,    0x8BC34A),
-    Tier("Rare",       150, 5,    0x4CAF50),
-    Tier("Super Rare",  80, 10,   0x03A9F4),
-    Tier("Epic",        40, 25,   0x3F51B5),
-    Tier("Mythic",      18, 50,   0x9C27B0),
-    Tier("Legendary",    8, 100,  0xFFC107),
-    Tier("Rainbow",      3, 250,  0xFF4081),
-    Tier("Cosmic",       1, 1000, 0x1A237E),
+    Tier("Common",     450, 1,    0x9E9E9E, "⚪", 10),
+    Tier("Uncommon",   250, 2,    0x8BC34A, "🟢", 15),
+    Tier("Rare",       150, 5,    0x4CAF50, "🔵", 25),
+    Tier("Super Rare",  80, 10,   0x03A9F4, "💠", 35),
+    Tier("Epic",        40, 25,   0x3F51B5, "🟣", 50),
+    Tier("Mythic",      18, 50,   0x9C27B0, "🔮", 75),
+    Tier("Legendary",    8, 100,  0xFFC107, "🌟", 100),
+    Tier("Rainbow",      3, 250,  0xFF4081, "🌈", 150),
+    Tier("Cosmic",       1, 1000, 0x1A237E, "🌌", 250),
 ]
 TOTAL_WEIGHT = sum(t.weight for t in TIERS)
+HYPE_TIER = 6  # Legendary and rarer get a special spawn announcement
 
 
 @dataclass(frozen=True)
@@ -65,6 +72,11 @@ class Rarity:
     weight: int
     points: int
     color: int
+    tier_index: int  # position in TIERS (0 = Common, 8 = Cosmic)
+
+    @property
+    def tier(self) -> Tier:
+        return TIERS[self.tier_index]
 
 
 @dataclass(frozen=True)
@@ -81,8 +93,8 @@ def make_species(key, name, plural, emoji, catch_word, rarity_names):
     """rarity_names: 9 (name, emoji) pairs, from the Common tier to the Cosmic tier."""
     assert len(rarity_names) == len(TIERS), f"{key} needs exactly {len(TIERS)} rarities"
     rarities = tuple(
-        Rarity(key, rname, remoji, tier.weight, tier.points, tier.color)
-        for (rname, remoji), tier in zip(rarity_names, TIERS)
+        Rarity(key, rname, remoji, tier.weight, tier.points, tier.color, i)
+        for i, ((rname, remoji), tier) in enumerate(zip(rarity_names, TIERS))
     )
     return Species(key, name, plural, emoji, catch_word.lower(), rarities)
 
@@ -98,6 +110,7 @@ SPECIES_LIST = [
 ]
 SPECIES = {s.key: s for s in SPECIES_LIST}
 RARITY_LOOKUP = {(r.species, r.name): r for s in SPECIES_LIST for r in s.rarities}
+DEX_TOTAL = len(RARITY_LOOKUP)
 
 
 def roll_species() -> Species:
@@ -123,6 +136,65 @@ class PointsConfig:
 
     def fmt(self, amount: int) -> str:
         return f"**{amount}** {self.emoji} {self.name}"
+
+
+# --------------------------------------------------------------------------- #
+# Levels: everyone earns XP in a server and levels up
+# --------------------------------------------------------------------------- #
+CHAT_XP = (15, 25)        # random XP for a chat message...
+CHAT_XP_COOLDOWN = 60     # ...at most once a minute per person, so spamming doesn't help
+XP_PER_POINT = 10         # XP for every point someone gives you (/points give or a reaction)
+# Catching gives the XP of the animal's tier (see TIERS: 10 for Common up to 250 for Cosmic)
+
+
+def xp_to_next(level: int) -> int:
+    """XP needed to go from `level` to `level + 1`. Level 1 takes 100 XP, level 10 takes 1,100, level 30 takes 6,100."""
+    return 5 * level * level + 50 * level + 100
+
+
+def total_xp_for(level: int) -> int:
+    return sum(xp_to_next(n) for n in range(level))
+
+
+def level_info(xp: int) -> tuple[int, int, int]:
+    """Total XP -> (level, XP into this level, XP this level needs)."""
+    level = 0
+    while xp >= xp_to_next(level):
+        xp -= xp_to_next(level)
+        level += 1
+    return level, xp, xp_to_next(level)
+
+
+@dataclass
+class LevelConfig:
+    chat_xp: bool = True               # earn XP by chatting
+    announce: str = "here"             # level-up messages: "here" (where it happened), "channel" or "off"
+    announce_channel_id: int | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Profiles: what people can customize with /customize
+# --------------------------------------------------------------------------- #
+DEFAULT_ACCENT = 0xFF9F43
+NAMED_COLORS = {
+    "Leash Orange": 0xFF9F43, "Sky Blue": 0x54A0FF, "Mint": 0x1DD1A1, "Rose": 0xFF6B9A,
+    "Lavender": 0xA29BFE, "Gold": 0xFECA57, "Crimson": 0xEE5253, "Lime": 0xA3E635,
+    "Teal": 0x14B8A6, "Snow": 0xF5F6FA,
+}
+BIO_MAX = 150
+
+
+@dataclass
+class Profile:
+    bio: str = ""
+    color: int = DEFAULT_ACCENT
+    theme: str = DEFAULT_THEME
+    fav_species: str | None = None
+    fav_rarity: str | None = None
+
+    @property
+    def favorite(self) -> "Rarity | None":
+        return RARITY_LOOKUP.get((self.fav_species, self.fav_rarity))
 
 
 # --------------------------------------------------------------------------- #
@@ -186,6 +258,36 @@ class Database:
                 role_id   INTEGER NOT NULL,
                 threshold INTEGER NOT NULL,
                 PRIMARY KEY (guild_id, role_id)
+            );
+
+            -- levels and profiles
+            CREATE TABLE IF NOT EXISTS levels (
+                guild_id INTEGER NOT NULL,
+                user_id  INTEGER NOT NULL,
+                xp       INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id)
+            );
+            CREATE TABLE IF NOT EXISTS level_config (
+                guild_id            INTEGER PRIMARY KEY,
+                chat_xp             INTEGER,
+                announce            TEXT,
+                announce_channel_id INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS level_reward_roles (
+                guild_id INTEGER NOT NULL,
+                role_id  INTEGER NOT NULL,
+                level    INTEGER NOT NULL,
+                PRIMARY KEY (guild_id, role_id)
+            );
+            CREATE TABLE IF NOT EXISTS profiles (
+                guild_id    INTEGER NOT NULL,
+                user_id     INTEGER NOT NULL,
+                bio         TEXT,
+                color       INTEGER,
+                theme       TEXT,
+                fav_species TEXT,
+                fav_rarity  TEXT,
+                PRIMARY KEY (guild_id, user_id)
             );
             """
         )
@@ -371,6 +473,115 @@ class Database:
         )
         return [(r["role_id"], r["threshold"]) for r in rows]
 
+    def points_rank(self, guild_id: int, user_id: int) -> int | None:
+        points = self.points_balance(guild_id, user_id)
+        if points <= 0:
+            return None
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM points_balances WHERE guild_id = ? AND points > ?", (guild_id, points)
+        ).fetchone()
+        return row["n"] + 1
+
+    # catches: extra lookups for the nicer layouts
+    def catch_count(self, guild_id: int, user_id: int, rarity: Rarity) -> int:
+        row = self.conn.execute(
+            "SELECT count FROM catches WHERE guild_id = ? AND user_id = ? AND species = ? AND rarity = ?",
+            (guild_id, user_id, rarity.species, rarity.name),
+        ).fetchone()
+        return row["count"] if row else 0
+
+    def catch_rank(self, guild_id: int, user_id: int) -> int | None:
+        for i, (uid, _, _) in enumerate(self.leaderboard(guild_id)):
+            if uid == user_id:
+                return i + 1
+        return None
+
+    # levels
+    def xp(self, guild_id: int, user_id: int) -> int:
+        row = self.conn.execute("SELECT xp FROM levels WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)).fetchone()
+        return row["xp"] if row else 0
+
+    def add_xp(self, guild_id: int, user_id: int, amount: int) -> tuple[int, int]:
+        """Returns (old total XP, new total XP)."""
+        old = self.xp(guild_id, user_id)
+        new = max(0, old + amount)
+        self.conn.execute(
+            "INSERT INTO levels (guild_id, user_id, xp) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id) DO UPDATE SET xp = excluded.xp",
+            (guild_id, user_id, new),
+        )
+        self.conn.commit()
+        return old, new
+
+    def level_rank(self, guild_id: int, user_id: int) -> int | None:
+        xp = self.xp(guild_id, user_id)
+        if xp <= 0:
+            return None
+        row = self.conn.execute("SELECT COUNT(*) AS n FROM levels WHERE guild_id = ? AND xp > ?", (guild_id, xp)).fetchone()
+        return row["n"] + 1
+
+    def level_leaderboard(self, guild_id: int) -> list[tuple[int, int]]:
+        """(user_id, total XP), top 10."""
+        rows = self.conn.execute(
+            "SELECT user_id, xp FROM levels WHERE guild_id = ? AND xp > 0 ORDER BY xp DESC LIMIT 10", (guild_id,)
+        )
+        return [(r["user_id"], r["xp"]) for r in rows]
+
+    def level_config(self, guild_id: int) -> LevelConfig:
+        row = self.conn.execute("SELECT * FROM level_config WHERE guild_id = ?", (guild_id,)).fetchone()
+        cfg = LevelConfig()
+        if row:
+            if row["chat_xp"] is not None:
+                cfg.chat_xp = bool(row["chat_xp"])
+            if row["announce"]:
+                cfg.announce = row["announce"]
+            cfg.announce_channel_id = row["announce_channel_id"]
+        return cfg
+
+    def set_level_config(self, guild_id: int, **changes):
+        self.conn.execute("INSERT OR IGNORE INTO level_config (guild_id) VALUES (?)", (guild_id,))
+        for field, value in changes.items():
+            assert field in LevelConfig.__dataclass_fields__
+            self.conn.execute(f"UPDATE level_config SET {field} = ? WHERE guild_id = ?", (value, guild_id))
+        self.conn.commit()
+
+    def set_level_reward(self, guild_id: int, role_id: int, level: int):
+        self.conn.execute(
+            "INSERT INTO level_reward_roles (guild_id, role_id, level) VALUES (?, ?, ?) "
+            "ON CONFLICT(guild_id, role_id) DO UPDATE SET level = excluded.level",
+            (guild_id, role_id, level),
+        )
+        self.conn.commit()
+
+    def remove_level_reward(self, guild_id: int, role_id: int) -> bool:
+        cur = self.conn.execute("DELETE FROM level_reward_roles WHERE guild_id = ? AND role_id = ?", (guild_id, role_id))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def level_rewards(self, guild_id: int) -> list[tuple[int, int]]:
+        """(role_id, level), lowest level first."""
+        rows = self.conn.execute(
+            "SELECT role_id, level FROM level_reward_roles WHERE guild_id = ? ORDER BY level", (guild_id,)
+        )
+        return [(r["role_id"], r["level"]) for r in rows]
+
+    # profiles
+    def profile(self, guild_id: int, user_id: int) -> Profile:
+        row = self.conn.execute("SELECT * FROM profiles WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)).fetchone()
+        prof = Profile()
+        if row:
+            for field in Profile.__dataclass_fields__:
+                if row[field] is not None:
+                    setattr(prof, field, row[field])
+        return prof
+
+    def set_profile(self, guild_id: int, user_id: int, **changes):
+        self.conn.execute("INSERT OR IGNORE INTO profiles (guild_id, user_id) VALUES (?, ?)", (guild_id, user_id))
+        for field, value in changes.items():
+            assert field in Profile.__dataclass_fields__
+            self.conn.execute(f"UPDATE profiles SET {field} = ? WHERE guild_id = ? AND user_id = ?", (value, guild_id, user_id))
+        self.conn.commit()
+
 
 # --------------------------------------------------------------------------- #
 # Bot
@@ -391,6 +602,7 @@ class LeashBot(commands.Bot):
         self.active: dict[int, ActiveSpawn] = {}   # channel_id -> spawn waiting to be caught
         self.next_spawn: dict[int, float] = {}     # channel_id -> unix time of next spawn
         self.http_session: aiohttp.ClientSession | None = None
+        self.last_chat_xp: dict[tuple[int, int], float] = {}  # (guild, user) -> last time chat gave XP
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5))
@@ -428,11 +640,15 @@ class LeashBot(commands.Bot):
     async def spawn_animal(self, channel: discord.TextChannel, rarity: Rarity | None = None):
         rarity = rarity or roll_rarity(roll_species())
         species = SPECIES[rarity.species]
+        tier = rarity.tier
+        hype = f"🚨 **{tier.label.upper()} ALERT!** 🚨\n" if rarity.tier_index >= HYPE_TIER else ""
         embed = discord.Embed(
             title=f"{rarity.emoji} A wild {rarity.name} appeared!",
-            description=f"Type **`{species.catch_word}`** to catch it!",
+            description=f"{hype}Quick, type **`{species.catch_word}`** to catch it!",
             color=rarity.color,
         )
+        embed.set_author(name=f"{species.emoji} Wild {species.name}  ·  {tier.icon} {tier.label}")
+        embed.set_footer(text=f"{rarity.weight / TOTAL_WEIGHT:.1%} chance  ·  worth {rarity.points} score and {tier.xp} XP")
         image = await self.random_image(species)
         if image:
             embed.set_image(url=image)
@@ -477,27 +693,103 @@ class LeashBot(commands.Bot):
         if spawn and message.content.strip().lower() == SPECIES[spawn.rarity.species].catch_word:
             # remove it before any await, so only the first person wins
             self.active.pop(message.channel.id, None)
-            seconds = time.time() - spawn.spawned_at
-            self.db.add_catch(message.guild.id, message.author.id, spawn.rarity, seconds)
-            self.schedule_next(message.channel.id)
-
-            caught = discord.Embed(
-                title=f"{spawn.rarity.emoji} {spawn.rarity.name} caught!",
-                description=f"Caught by {message.author.mention} in **{seconds:.2f}s**",
-                color=spawn.rarity.color,
-            )
-            if spawn.message.embeds and spawn.message.embeds[0].image:
-                caught.set_thumbnail(url=spawn.message.embeds[0].image.url)
-            try:
-                await spawn.message.edit(embed=caught)
-            except discord.HTTPException:
-                pass
-            await message.reply(
-                f"🎉 You caught a **{spawn.rarity.name}** {spawn.rarity.emoji} "
-                f"(+{spawn.rarity.points} pts) in {seconds:.2f}s!",
-                mention_author=False,
-            )
+            await self.handle_catch(message, spawn)
+        elif self.db.level_config(message.guild.id).chat_xp:
+            last = self.last_chat_xp.get((message.guild.id, message.author.id), 0)
+            if time.time() - last >= CHAT_XP_COOLDOWN:
+                self.last_chat_xp[(message.guild.id, message.author.id)] = time.time()
+                await self.grant_xp(message.guild, message.author.id, random.randint(*CHAT_XP), message.channel)
         await self.process_commands(message)
+
+    async def handle_catch(self, message: discord.Message, spawn: ActiveSpawn):
+        rarity, tier, user = spawn.rarity, spawn.rarity.tier, message.author
+        seconds = time.time() - spawn.spawned_at
+        is_new = self.db.catch_count(message.guild.id, user.id, rarity) == 0
+        self.db.add_catch(message.guild.id, user.id, rarity, seconds)
+        self.schedule_next(message.channel.id)
+        owned = self.db.catch_count(message.guild.id, user.id, rarity)
+        found = len(self.db.collection(message.guild.id, user.id))
+
+        caught = discord.Embed(
+            title=f"{rarity.emoji} {rarity.name} caught!",
+            description=f"{user.mention} caught it in **{seconds:.2f}s**" + ("  ·  🆕 **New to their Dex!**" if is_new else ""),
+            color=rarity.color,
+        )
+        caught.set_author(name=f"{SPECIES[rarity.species].emoji} {SPECIES[rarity.species].name}  ·  {tier.icon} {tier.label}")
+        caught.add_field(name="Score", value=f"+{rarity.points}")
+        caught.add_field(name="XP", value=f"+{tier.xp}")
+        caught.add_field(name="Dex", value=f"{found}/{DEX_TOTAL}")
+        caught.set_footer(text=f"{user.display_name} now has {owned}× {rarity.name}", icon_url=user.display_avatar.url)
+        if spawn.message.embeds and spawn.message.embeds[0].image:
+            caught.set_thumbnail(url=spawn.message.embeds[0].image.url)
+        try:
+            await spawn.message.edit(embed=caught)
+        except discord.HTTPException:
+            pass
+        await message.reply(
+            f"🎉 **{rarity.name}** {rarity.emoji} caught in **{seconds:.2f}s**  ·  +{rarity.points} score  ·  +{tier.xp} XP"
+            + ("  ·  🆕 New!" if is_new else ""),
+            mention_author=False,
+        )
+        await self.grant_xp(message.guild, user.id, tier.xp, message.channel)
+
+    # ----- roles ----- #
+    async def give_roles(self, guild: discord.Guild, user_id: int, role_ids: list[int], reason: str) -> list[discord.Role]:
+        """Gives the roles the member doesn't have yet. Returns the ones that were new.
+        Roles are never taken away automatically, so a role an admin gave by hand stays."""
+        wanted = [r for r in (guild.get_role(rid) for rid in role_ids) if r]
+        if not wanted:
+            return []
+        try:
+            member = guild.get_member(user_id) or await guild.fetch_member(user_id)
+        except discord.HTTPException:
+            return []
+        new = [r for r in wanted if r not in member.roles]
+        if new:
+            try:
+                await member.add_roles(*new, reason=reason)
+            except discord.Forbidden:
+                log.warning("Missing Manage Roles (or the role is above mine) in %s", guild.name)
+                return []
+        return new
+
+    async def update_reward_roles(self, guild: discord.Guild, user_id: int, balance: int) -> list[discord.Role]:
+        """Points reward roles."""
+        ids = [rid for rid, threshold in self.db.reward_roles(guild.id) if balance >= threshold]
+        return await self.give_roles(guild, user_id, ids, f"Reached {balance} points")
+
+    # ----- levels ----- #
+    async def grant_xp(self, guild: discord.Guild, user_id: int, amount: int, channel: discord.abc.Messageable | None):
+        """Adds XP; on a level-up, hands out level roles and posts the level-up card."""
+        old, new = self.db.add_xp(guild.id, user_id, amount)
+        old_level, new_level = level_info(old)[0], level_info(new)[0]
+        if new_level <= old_level:
+            return
+        role_ids = [rid for rid, lvl in self.db.level_rewards(guild.id) if new_level >= lvl]
+        new_roles = await self.give_roles(guild, user_id, role_ids, f"Reached level {new_level}")
+        cfg = self.db.level_config(guild.id)
+        if cfg.announce == "off":
+            return
+        if cfg.announce == "channel" and cfg.announce_channel_id:
+            channel = guild.get_channel(cfg.announce_channel_id) or channel
+        if channel is None:
+            return
+        member = guild.get_member(user_id)
+        prof = self.db.profile(guild.id, user_id)
+        unlocked = [t.name for t in THEMES if old_level < t.unlock_level <= new_level]
+        lines = [f"<@{user_id}> reached **level {new_level}**! 🎉"]
+        if unlocked:
+            lines.append(f"🎨 New profile theme unlocked: **{', '.join(unlocked)}** (use `/customize`)")
+        if new_roles:
+            lines.append(f"🎖️ New role: {', '.join(r.mention for r in new_roles)}")
+        embed = discord.Embed(title="⬆️ Level up!", description="\n".join(lines), color=prof.color)
+        if member:
+            embed.set_thumbnail(url=member.display_avatar.url)
+        embed.set_footer(text=f"Next level in {xp_to_next(new_level):,} XP  ·  /profile to see your card")
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
 
     # ----- points system ----- #
     def check_give(self, guild_id: int, giver: discord.Member, target: discord.Member, amount: int) -> str | None:
@@ -510,8 +802,7 @@ class LeashBot(commands.Bot):
         if cfg.giver_role_id and not giver.guild_permissions.manage_guild \
                 and not any(r.id == cfg.giver_role_id for r in giver.roles):
             return f"Only members with the <@&{cfg.giver_role_id}> role can give {cfg.name}."
-        start_of_day = time.time() // 86400 * 86400  # midnight UTC
-        left = cfg.daily_limit - self.db.points_given_since(guild_id, giver.id, start_of_day)
+        left = self.points_left_today(guild_id, giver.id)
         if amount > left:
             return f"You can only give {cfg.fmt(max(left, 0))} more today (the limit is {cfg.daily_limit} a day)."
         last = self.db.last_points_give(guild_id, giver.id, target.id)
@@ -519,25 +810,10 @@ class LeashBot(commands.Bot):
             return f"You gave {target.display_name} {cfg.name} recently. Try again <t:{int(last + cfg.cooldown_sec)}:R>."
         return None
 
-    async def update_reward_roles(self, guild: discord.Guild, user_id: int, balance: int) -> list[discord.Role]:
-        """Gives every reward role whose threshold the balance has reached. Returns the roles that were new.
-        Roles are never taken away automatically, so a role an admin gave by hand stays."""
-        wanted = [guild.get_role(rid) for rid, threshold in self.db.reward_roles(guild.id) if balance >= threshold]
-        wanted = [r for r in wanted if r]
-        if not wanted:
-            return []
-        try:
-            member = guild.get_member(user_id) or await guild.fetch_member(user_id)
-        except discord.HTTPException:
-            return []
-        new = [r for r in wanted if r not in member.roles]
-        if new:
-            try:
-                await member.add_roles(*new, reason=f"Reached a points reward ({balance})")
-            except discord.Forbidden:
-                log.warning("Missing Manage Roles (or the role is above mine) in %s", guild.name)
-                return []
-        return new
+    def points_left_today(self, guild_id: int, user_id: int) -> int:
+        start_of_day = time.time() // 86400 * 86400  # midnight UTC
+        cfg = self.db.points_config(guild_id)
+        return max(0, cfg.daily_limit - self.db.points_given_since(guild_id, user_id, start_of_day))
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
         """Reacting with the points emoji gives the message's author 1 point."""
@@ -557,7 +833,7 @@ class LeashBot(commands.Bot):
             return  # silently ignore: reactions shouldn't spam the chat with errors
         _, balance = self.db.change_points(guild.id, payload.member.id, target.id, 1, "react", "reaction")
         await self.update_reward_roles(guild, target.id, balance)
-
+        await self.grant_xp(guild, target.id, XP_PER_POINT, guild.get_channel(payload.channel_id))
 
 bot = LeashBot()
 
@@ -612,66 +888,17 @@ async def forcespawn_cmd(
     await bot.spawn_animal(interaction.channel, rarity)
 
 
-@bot.tree.command(name="collection", description="See the animals you (or someone else) caught")
-@app_commands.guild_only()
-async def collection_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
-    user = user or interaction.user
-    caught = bot.db.collection(interaction.guild_id, user.id)
-    if not caught:
-        await interaction.response.send_message(f"{user.display_name}'s collection is empty. 🦴", ephemeral=user == interaction.user)
-        return
-    embed = discord.Embed(title=f"🏠 {user.display_name}'s Collection", color=0xFFB74D)
-    points, total = 0, 0
-    for s in SPECIES_LIST:
-        lines = []
-        for r in s.rarities:
-            count = caught.get((s.key, r.name), 0)
-            if count:
-                lines.append(f"{r.emoji} **{r.name}** × {count}")
-                points += r.points * count
-                total += count
-        if lines:
-            embed.add_field(name=f"{s.emoji} {s.name}s", value="\n".join(lines), inline=False)
-    fastest = bot.db.fastest(interaction.guild_id, user.id)
-    embed.set_footer(text=f"{total} animals • {points} points" + (f" • fastest catch {fastest:.2f}s" if fastest else ""))
-    embed.set_thumbnail(url=user.display_avatar.url)
-    await interaction.response.send_message(embed=embed)
+# ----- layout helpers ----- #
+MEDALS = ["🥇", "🥈", "🥉"]
 
 
-@bot.tree.command(name="leaderboard", description="Top catchers in this server")
-@app_commands.guild_only()
-async def leaderboard_cmd(interaction: discord.Interaction):
-    board = bot.db.leaderboard(interaction.guild_id)[:10]
-    if not board:
-        await interaction.response.send_message("Nobody has caught anything yet! 🐾")
-        return
-    medals = ["🥇", "🥈", "🥉"]
-    lines = [
-        f"{medals[i] if i < 3 else f'`#{i + 1}`'} <@{uid}> — **{pts}** pts ({n} animals)"
-        for i, (uid, pts, n) in enumerate(board)
-    ]
-    embed = discord.Embed(title="🏆 Top Catchers", description="\n".join(lines), color=0xFFD700)
-    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+def progress_bar(fraction: float, length: int = 10) -> str:
+    filled = round(max(0.0, min(1.0, fraction)) * length)
+    return "▰" * filled + "▱" * (length - filled)
 
 
-@bot.tree.command(name="dex", description="Every animal and rarity, with spawn chances")
-async def dex_cmd(interaction: discord.Interaction):
-    embed = discord.Embed(title="📖 Dex", color=0x795548)
-    for s in SPECIES_LIST:
-        lines = [
-            f"{r.emoji} **{r.name}** — {r.weight / TOTAL_WEIGHT:.1%} • {r.points} pts"
-            for r in s.rarities
-        ]
-        embed.add_field(name=f"{s.emoji} {s.name}s (type `{s.catch_word}`)", value="\n".join(lines), inline=False)
-    await interaction.response.send_message(embed=embed)
-
-
-# --------------------------------------------------------------------------- #
-# /points commands (a general points system: give points for anything)
-# --------------------------------------------------------------------------- #
-points_group = app_commands.Group(name="points", description="Give each other points", guild_only=True)
-config_group = app_commands.Group(name="config", description="Points settings (admins)", parent=points_group)
-rewards_group = app_commands.Group(name="rewards", description="Roles people get at a number of points", parent=points_group)
+def rank_prefix(i: int) -> str:
+    return MEDALS[i] if i < 3 else f"`#{i + 1:>2}`"
 
 
 async def require_admin(interaction: discord.Interaction) -> bool:
@@ -686,6 +913,365 @@ def roles_text(roles: list[discord.Role]) -> str:
     return f"\n🎖️ New role: {', '.join(r.mention for r in roles)}!" if roles else ""
 
 
+@bot.tree.command(name="collection", description="See the animals you (or someone else) caught")
+@app_commands.guild_only()
+async def collection_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
+    user = user or interaction.user
+    caught = bot.db.collection(interaction.guild_id, user.id)
+    prof = bot.db.profile(interaction.guild_id, user.id)
+    if not caught:
+        await interaction.response.send_message(
+            f"{user.display_name}'s collection is empty. Catch an animal when one appears! 🐾",
+            ephemeral=user == interaction.user)
+        return
+    total = sum(caught.values())
+    score = sum(RARITY_LOOKUP[k].points * n for k, n in caught.items() if k in RARITY_LOOKUP)
+    found = sum(1 for k in caught if k in RARITY_LOOKUP)
+    fastest = bot.db.fastest(interaction.guild_id, user.id)
+    rank = bot.db.catch_rank(interaction.guild_id, user.id)
+
+    summary = [
+        f"**{total:,}** animals  ·  **{score:,}** score" + (f"  ·  rank **#{rank}**" if rank else ""),
+        f"📖 Dex **{found}/{DEX_TOTAL}**  {progress_bar(found / DEX_TOTAL)}",
+    ]
+    if fastest:
+        summary.append(f"⚡ Fastest catch **{fastest:.2f}s**")
+    embed = discord.Embed(title=f"🐾 {user.display_name}'s Collection", description="\n".join(summary), color=prof.color)
+    embed.set_thumbnail(url=user.display_avatar.url)
+    for s in SPECIES_LIST:
+        lines, s_found = [], 0
+        for r in s.rarities:
+            count = caught.get((s.key, r.name), 0)
+            if count:
+                s_found += 1
+                lines.append(f"{r.tier.icon} {r.emoji} **{r.name}**  ×{count}")
+            else:
+                lines.append(f"{r.tier.icon} 🔒 *??? ({r.tier.label})*")
+        embed.add_field(name=f"{s.emoji} {s.name}s  ·  {s_found}/{len(s.rarities)} found", value="\n".join(lines), inline=False)
+    if prof.favorite:
+        embed.set_footer(text=f"Favorite: {prof.favorite.name} ({prof.favorite.tier.label})")
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="leaderboard", description="Top players in this server")
+@app_commands.describe(board="What to rank by (default: catches)")
+@app_commands.choices(board=[
+    app_commands.Choice(name="🐾 Catches (catch score)", value="catches"),
+    app_commands.Choice(name="⬆️ Levels (XP)", value="levels"),
+    app_commands.Choice(name="⭐ Points", value="points"),
+])
+@app_commands.guild_only()
+async def leaderboard_cmd(interaction: discord.Interaction, board: app_commands.Choice[str] | None = None):
+    kind = board.value if board else "catches"
+    gid, me = interaction.guild_id, interaction.user.id
+    if kind == "levels":
+        rows = bot.db.level_leaderboard(gid)
+        lines = []
+        for i, (uid, xp) in enumerate(rows):
+            lvl, into, need = level_info(xp)
+            lines.append(f"{rank_prefix(i)} <@{uid}>  ·  **Level {lvl}**  ·  {xp:,} XP")
+        title, color = "⬆️ Top Levels", 0x54A0FF
+        my_rank, my_text = bot.db.level_rank(gid, me), f"level {level_info(bot.db.xp(gid, me))[0]}"
+        empty = "Nobody has any XP yet. Chat, catch animals, or get points to level up!"
+    elif kind == "points":
+        await show_points_leaderboard(interaction, 0)
+        return
+    else:
+        rows = bot.db.leaderboard(gid)[:10]
+        lines = [f"{rank_prefix(i)} <@{uid}>  ·  **{pts:,}** score  ·  {n} animal{'' if n == 1 else 's'}" for i, (uid, pts, n) in enumerate(rows)]
+        title, color = "🏆 Top Catchers", 0xFFD700
+        my_rank = bot.db.catch_rank(gid, me)
+        my_text = f"{next((p for u, p, _ in bot.db.leaderboard(gid) if u == me), 0):,} score"
+        empty = "Nobody has caught anything yet! 🐾"
+    if not lines:
+        await interaction.response.send_message(empty)
+        return
+    embed = discord.Embed(title=title, description="\n".join(lines), color=color)
+    if interaction.guild.icon:
+        embed.set_thumbnail(url=interaction.guild.icon.url)
+    embed.set_footer(text=f"You: #{my_rank}  ·  {my_text}" if my_rank else "You're not on this board yet",
+                     icon_url=interaction.user.display_avatar.url)
+    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="dex", description="Every animal and rarity, with spawn chances")
+async def dex_cmd(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="📖 Dex",
+        description="Every animal you can catch. Rarer tiers are worth more score and XP.",
+        color=0x795548,
+    )
+    for s in SPECIES_LIST:
+        lines = [
+            f"{r.tier.icon} {r.emoji} **{r.name}**  ·  {r.weight / TOTAL_WEIGHT:.1%}  ·  {r.points} score  ·  {r.tier.xp} XP"
+            for r in s.rarities
+        ]
+        embed.add_field(name=f"{s.emoji} {s.name}s  ·  type `{s.catch_word}`", value="\n".join(lines), inline=False)
+    await interaction.response.send_message(embed=embed)
+
+
+# --------------------------------------------------------------------------- #
+# /profile and /customize
+# --------------------------------------------------------------------------- #
+async def build_profile_card(guild: discord.Guild, member: discord.Member) -> discord.File:
+    gid, uid = guild.id, member.id
+    prof = bot.db.profile(gid, uid)
+    caught = bot.db.collection(gid, uid)
+    level, into, need = level_info(bot.db.xp(gid, uid))
+    points_cfg = bot.db.points_config(gid)
+    fav = prof.favorite
+    try:
+        avatar = await member.display_avatar.replace(size=256, static_format="png").read()
+    except Exception:
+        avatar = None
+    data = ProfileData(
+        display_name=member.display_name, username=member.name, avatar=avatar,
+        bio=prof.bio, accent=prof.color, theme=prof.theme,
+        level=level, xp_into_level=into, xp_for_level=need, level_rank=bot.db.level_rank(gid, uid),
+        animals=sum(caught.values()),
+        catch_score=sum(RARITY_LOOKUP[k].points * n for k, n in caught.items() if k in RARITY_LOOKUP),
+        points=bot.db.points_balance(gid, uid), points_name=points_cfg.name,
+        fastest=bot.db.fastest(gid, uid),
+        dex_found=sum(1 for k in caught if k in RARITY_LOOKUP), dex_total=DEX_TOTAL,
+        favorite=(fav.name, fav.tier.label, fav.color) if fav else None,
+    )
+    png = await asyncio.to_thread(render_profile, data)  # drawing takes a moment, don't block the bot
+    return discord.File(io.BytesIO(png), filename="profile.png")
+
+
+@bot.tree.command(name="profile", description="Show your (or someone's) profile card")
+@app_commands.guild_only()
+async def profile_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
+    user = user or interaction.user
+    if user.bot:
+        await interaction.response.send_message("Bots don't have profiles. 🤖", ephemeral=True)
+        return
+    await interaction.response.defer()
+    try:
+        card = await build_profile_card(interaction.guild, user)
+    except Exception:
+        log.exception("Drawing the profile card failed")
+        await interaction.followup.send("Something went wrong drawing that profile card. 😿")
+        return
+    await interaction.followup.send(file=card)
+
+
+def parse_color(text: str) -> int | None:
+    text = text.strip()
+    for name, value in NAMED_COLORS.items():
+        if text.lower() == name.lower():
+            return value
+    text = text.lstrip("#")
+    if len(text) == 6:
+        try:
+            return int(text, 16)
+        except ValueError:
+            return None
+    return None
+
+
+async def color_autocomplete(interaction: discord.Interaction, current: str):
+    return [app_commands.Choice(name=name, value=name) for name in NAMED_COLORS
+            if current.lower() in name.lower()][:25]
+
+
+async def theme_autocomplete(interaction: discord.Interaction, current: str):
+    level = level_info(bot.db.xp(interaction.guild_id, interaction.user.id))[0]
+    out = []
+    for t in THEMES:
+        if current.lower() in t.name.lower():
+            label = t.name if level >= t.unlock_level else f"🔒 {t.name} (level {t.unlock_level})"
+            out.append(app_commands.Choice(name=label, value=t.key))
+    return out[:25]
+
+
+async def favorite_autocomplete(interaction: discord.Interaction, current: str):
+    caught = bot.db.collection(interaction.guild_id, interaction.user.id)
+    rarities = sorted((RARITY_LOOKUP[k] for k in caught if k in RARITY_LOOKUP), key=lambda r: -r.tier_index)
+    return [
+        app_commands.Choice(name=f"{r.name} ({SPECIES[r.species].name}, {r.tier.label})", value=f"{r.species}:{r.name}")
+        for r in rarities if current.lower() in r.name.lower()
+    ][:25]
+
+
+@bot.tree.command(name="customize", description="Change your profile card: bio, colour, theme, favorite animal")
+@app_commands.describe(
+    bio=f"A short text about you (max {BIO_MAX} characters). Type - to remove it.",
+    color="Accent colour: pick one, or type a hex code like #FF9F43",
+    theme="Card background. More themes unlock as you level up.",
+    favorite="An animal you caught, shown on your card",
+)
+@app_commands.autocomplete(color=color_autocomplete, theme=theme_autocomplete, favorite=favorite_autocomplete)
+@app_commands.guild_only()
+async def customize_cmd(
+    interaction: discord.Interaction,
+    bio: app_commands.Range[str, 1, BIO_MAX] | None = None,
+    color: str | None = None,
+    theme: str | None = None,
+    favorite: str | None = None,
+):
+    gid, uid = interaction.guild_id, interaction.user.id
+    changes, problems = {}, []
+    if bio is not None:
+        changes["bio"] = "" if bio.strip() == "-" else " ".join(bio.split())
+    if color is not None:
+        value = parse_color(color)
+        if value is None:
+            problems.append(f"I don't know the colour `{color}`. Pick one from the list or use a hex code like `#FF9F43`.")
+        else:
+            changes["color"] = value
+    if theme is not None:
+        t = THEME_LOOKUP.get(theme) or next((x for x in THEMES if x.name.lower() == theme.lower()), None)
+        level = level_info(bot.db.xp(gid, uid))[0]
+        if not t:
+            problems.append(f"There's no theme called `{theme}`.")
+        elif level < t.unlock_level:
+            problems.append(f"🔒 **{t.name}** unlocks at level {t.unlock_level} (you're level {level}).")
+        else:
+            changes["theme"] = t.key
+    if favorite is not None:
+        species_key, _, rarity_name = favorite.partition(":")
+        rarity = RARITY_LOOKUP.get((species_key, rarity_name))
+        if not rarity or not bot.db.catch_count(gid, uid, rarity):
+            problems.append("You can only pick an animal you've caught. Choose one from the list.")
+        else:
+            changes["fav_species"], changes["fav_rarity"] = rarity.species, rarity.name
+    if not changes and not problems:
+        await interaction.response.send_message(
+            "Fill in at least one option: `bio`, `color`, `theme` or `favorite`.", ephemeral=True)
+        return
+    if changes:
+        bot.db.set_profile(gid, uid, **changes)
+    await interaction.response.defer(ephemeral=True)
+    card = await build_profile_card(interaction.guild, interaction.user)
+    text = "✅ Profile updated! Here's how it looks now (only you can see this):" if changes else ""
+    if problems:
+        text = (text + "\n" if text else "") + "\n".join(problems)
+    await interaction.followup.send(text, file=card, ephemeral=True)
+
+
+# --------------------------------------------------------------------------- #
+# /levels (admin settings for leveling)
+# --------------------------------------------------------------------------- #
+levels_group = app_commands.Group(name="levels", description="Leveling settings and rewards", guild_only=True)
+levels_rewards_group = app_commands.Group(name="rewards", description="Roles people get at a level", parent=levels_group)
+
+
+@levels_group.command(name="settings", description="Change leveling settings (admins). Only fill in what you want to change.")
+@app_commands.describe(
+    chat_xp="Earn XP by chatting (15-25 XP, at most once a minute)",
+    announce="Where level-up messages go",
+    channel="The channel for level-up messages (when announce is 'a fixed channel')",
+)
+@app_commands.choices(announce=[
+    app_commands.Choice(name="Where it happened", value="here"),
+    app_commands.Choice(name="A fixed channel", value="channel"),
+    app_commands.Choice(name="Off (no messages)", value="off"),
+])
+async def levels_settings(interaction: discord.Interaction, chat_xp: bool | None = None,
+                          announce: app_commands.Choice[str] | None = None, channel: discord.TextChannel | None = None):
+    if not await require_admin(interaction):
+        return
+    changes = {}
+    if chat_xp is not None:
+        changes["chat_xp"] = int(chat_xp)
+    if announce is not None:
+        changes["announce"] = announce.value
+    if channel is not None:
+        changes["announce_channel_id"] = channel.id
+        changes.setdefault("announce", "channel")
+    if changes:
+        bot.db.set_level_config(interaction.guild_id, **changes)
+    cfg = bot.db.level_config(interaction.guild_id)
+    where = {"here": "where it happened", "off": "off"}.get(cfg.announce, f"<#{cfg.announce_channel_id}>")
+    embed = discord.Embed(title="⚙️ Leveling settings", color=0x54A0FF)
+    embed.add_field(name="XP from chatting", value="On" if cfg.chat_xp else "Off")
+    embed.add_field(name="Level-up messages", value=where)
+    rewards = bot.db.level_rewards(interaction.guild_id)
+    embed.add_field(name="Level roles", value="\n".join(f"Level {lvl}: <@&{rid}>" for rid, lvl in rewards) or "None", inline=False)
+    embed.set_footer(text="XP: chatting 15-25/min  ·  catching 10-250 by rarity  ·  10 per point received")
+    await interaction.response.send_message(("✅ Saved!" if changes else ""), embed=embed, ephemeral=True)
+
+
+@levels_group.command(name="set", description="Set someone's level (admins)")
+async def levels_set(interaction: discord.Interaction, user: discord.Member, level: app_commands.Range[int, 0, 500]):
+    if not await require_admin(interaction):
+        return
+    old = bot.db.xp(interaction.guild_id, user.id)
+    bot.db.add_xp(interaction.guild_id, user.id, total_xp_for(level) - old)
+    role_ids = [rid for rid, lvl in bot.db.level_rewards(interaction.guild_id) if level >= lvl]
+    new_roles = await bot.give_roles(interaction.guild, user.id, role_ids, f"Level set to {level} by an admin")
+    await interaction.response.send_message(f"{user.mention} is now **level {level}**." + roles_text(new_roles),
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+
+@levels_rewards_group.command(name="add", description="Give a role automatically at a level (admins)")
+async def level_rewards_add(interaction: discord.Interaction, role: discord.Role, level: app_commands.Range[int, 1, 500]):
+    if not await require_admin(interaction):
+        return
+    me = interaction.guild.me
+    if not me.guild_permissions.manage_roles or role >= me.top_role or role.managed:
+        await interaction.response.send_message(
+            f"I can't hand out {role.mention}. I need the **Manage Roles** permission, and my own role must be "
+            "**above** it in Server Settings → Roles.", ephemeral=True)
+        return
+    bot.db.set_level_reward(interaction.guild_id, role.id, level)
+    await interaction.response.send_message(f"🎖️ People now get {role.mention} at **level {level}**.", ephemeral=True)
+
+
+@levels_rewards_group.command(name="remove", description="Stop giving a role for a level (admins)")
+async def level_rewards_remove(interaction: discord.Interaction, role: discord.Role):
+    if not await require_admin(interaction):
+        return
+    removed = bot.db.remove_level_reward(interaction.guild_id, role.id)
+    msg = f"{role.mention} is no longer a level reward. (People who have it keep it.)" if removed else f"{role.mention} wasn't a level reward."
+    await interaction.response.send_message(msg, ephemeral=True)
+
+
+@levels_rewards_group.command(name="list", description="See which roles you get at which level")
+async def level_rewards_list(interaction: discord.Interaction):
+    rewards = bot.db.level_rewards(interaction.guild_id)
+    themes = "\n".join(f"Level {t.unlock_level}: **{t.name}**" for t in THEMES if t.unlock_level > 0)
+    embed = discord.Embed(title="🎖️ Level rewards", color=0x54A0FF)
+    embed.add_field(name="Roles", value="\n".join(f"Level {lvl}: <@&{rid}>" for rid, lvl in rewards) or "None yet", inline=True)
+    embed.add_field(name="Profile themes", value=themes, inline=True)
+    await interaction.response.send_message(embed=embed)
+
+
+bot.tree.add_command(levels_group)
+
+
+# --------------------------------------------------------------------------- #
+# /help
+# --------------------------------------------------------------------------- #
+@bot.tree.command(name="help", description="Everything Leashbot can do")
+async def help_cmd(interaction: discord.Interaction):
+    words = ", ".join(f"`{s.catch_word}` ({s.name.lower()})" for s in SPECIES_LIST)
+    embed = discord.Embed(
+        title="🐾 Leashbot",
+        description=f"Wild animals appear in this server. Be the first to type the catch word: {words}.\n"
+                    "Catching, chatting and getting points all give **XP** to level up.",
+        color=DEFAULT_ACCENT,
+    )
+    embed.add_field(name="🐾 Catching", value="`/collection` your animals\n`/dex` every animal and its chance\n`/leaderboard` top players", inline=True)
+    embed.add_field(name="🪪 Profile", value="`/profile` your card\n`/customize` bio, colour, theme, favorite\n`/levels rewards list` what levels unlock", inline=True)
+    embed.add_field(name="⭐ Points", value="`/points give` thank someone\n`/points balance`\n`/points leaderboard`\n`/points history`", inline=True)
+    embed.add_field(name="🛠️ Admins", value="`/setup` `/stop` `/forcespawn`\n`/points config` `/points rewards` `/points add` `/points remove`\n"
+                                           "`/levels settings` `/levels rewards` `/levels set`", inline=False)
+    if bot.user:
+        embed.set_thumbnail(url=bot.user.display_avatar.url)
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+# --------------------------------------------------------------------------- #
+# /points commands (a general points system: give points for anything)
+# --------------------------------------------------------------------------- #
+points_group = app_commands.Group(name="points", description="Give each other points", guild_only=True)
+config_group = app_commands.Group(name="config", description="Points settings (admins)", parent=points_group)
+rewards_group = app_commands.Group(name="rewards", description="Roles people get at a number of points", parent=points_group)
+
+
+
 @points_group.command(name="give", description="Give someone points")
 @app_commands.describe(user="Who gets the points", amount="How many (default 1)", reason="Why? (optional)")
 async def points_give(interaction: discord.Interaction, user: discord.Member,
@@ -697,24 +1283,59 @@ async def points_give(interaction: discord.Interaction, user: discord.Member,
     cfg = bot.db.points_config(interaction.guild_id)
     _, balance = bot.db.change_points(interaction.guild_id, interaction.user.id, user.id, amount, "give", reason)
     new_roles = await bot.update_reward_roles(interaction.guild, user.id, balance)
-    text = f"{cfg.emoji} {interaction.user.mention} gave {user.mention} {cfg.fmt(amount)}"
-    text += f": *{reason}*" if reason else "!"
-    text += f"\nThey now have {cfg.fmt(balance)}." + roles_text(new_roles)
-    await interaction.response.send_message(text, allowed_mentions=discord.AllowedMentions(users=[user]))
+
+    lines = [f"## {cfg.emoji} +{amount} {cfg.name}", f"for {user.mention}"]
+    if reason:
+        lines.append(f"> {reason}")
+    if new_roles:
+        lines.append(roles_text(new_roles).strip())
+    embed = discord.Embed(description="\n".join(lines), color=0xFFC107)
+    embed.set_author(name=f"{interaction.user.display_name} gave {cfg.name}", icon_url=interaction.user.display_avatar.url)
+    embed.set_thumbnail(url=user.display_avatar.url)
+    embed.set_footer(text=f"{user.display_name} now has {balance:,} {cfg.name}  ·  "
+                          f"you can give {bot.points_left_today(interaction.guild_id, interaction.user.id)} more today")
+    await interaction.response.send_message(content=user.mention, embed=embed,
+                                            allowed_mentions=discord.AllowedMentions(users=[user]))
+    await bot.grant_xp(interaction.guild, user.id, amount * XP_PER_POINT, interaction.channel)
 
 
 @points_group.command(name="balance", description="See how many points you (or someone else) have")
 async def points_balance(interaction: discord.Interaction, user: discord.Member | None = None):
     user = user or interaction.user
-    cfg = bot.db.points_config(interaction.guild_id)
-    balance = bot.db.points_balance(interaction.guild_id, user.id)
-    start_of_day = time.time() // 86400 * 86400
-    embed = discord.Embed(title=f"{cfg.emoji} {user.display_name}", description=f"Has {cfg.fmt(balance)}", color=0xFFC107)
-    embed.set_thumbnail(url=user.display_avatar.url)
+    gid = interaction.guild_id
+    cfg = bot.db.points_config(gid)
+    balance = bot.db.points_balance(gid, user.id)
+    rank = bot.db.points_rank(gid, user.id)
+    lines = [f"## {cfg.emoji} {balance:,} {cfg.name}"]
+    lines.append(f"Rank **#{rank}** in this server" if rank else "Not on the leaderboard yet")
+    next_reward = next(((rid, t) for rid, t in bot.db.reward_roles(gid) if t > balance), None)
+    if next_reward:
+        rid, threshold = next_reward
+        lines.append(f"\nNext reward: <@&{rid}> at **{threshold:,}**\n{progress_bar(balance / threshold)}  {threshold - balance:,} to go")
+    embed = discord.Embed(description="\n".join(lines), color=bot.db.profile(gid, user.id).color)
+    embed.set_author(name=user.display_name, icon_url=user.display_avatar.url)
     if user == interaction.user:
-        left = max(0, cfg.daily_limit - bot.db.points_given_since(interaction.guild_id, user.id, start_of_day))
-        embed.set_footer(text=f"You can still give {left} {cfg.name} today")
-    await interaction.response.send_message(embed=embed)
+        embed.set_footer(text=f"You can still give {bot.points_left_today(gid, user.id)} {cfg.name} today")
+    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def show_points_leaderboard(interaction: discord.Interaction, days: int):
+    gid = interaction.guild_id
+    cfg = bot.db.points_config(gid)
+    board = bot.db.points_leaderboard(gid, time.time() - days * 86400 if days else None)
+    if not board:
+        await interaction.response.send_message(f"Nobody has any {cfg.name} yet! Use `/points give` to start.")
+        return
+    lines = [f"{rank_prefix(i)} <@{uid}>  ·  **{pts:,}** {cfg.emoji}" for i, (uid, pts) in enumerate(board)]
+    title = f"{cfg.emoji} Top {cfg.name}" + (f"  ·  last {days} days" if days else "")
+    embed = discord.Embed(title=title, description="\n".join(lines), color=0xFFC107)
+    if interaction.guild.icon:
+        embed.set_thumbnail(url=interaction.guild.icon.url)
+    rank = bot.db.points_rank(gid, interaction.user.id)
+    mine = bot.db.points_balance(gid, interaction.user.id)
+    embed.set_footer(text=f"You: #{rank} all time  ·  {mine:,} {cfg.name}" if rank else f"You have {mine:,} {cfg.name}",
+                     icon_url=interaction.user.display_avatar.url)
+    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 
 @points_group.command(name="leaderboard", description="Who has the most points")
@@ -725,17 +1346,7 @@ async def points_balance(interaction: discord.Interaction, user: discord.Member 
     app_commands.Choice(name="Last 30 days", value=30),
 ])
 async def points_leaderboard(interaction: discord.Interaction, period: app_commands.Choice[int] | None = None):
-    days = period.value if period else 0
-    cfg = bot.db.points_config(interaction.guild_id)
-    board = bot.db.points_leaderboard(interaction.guild_id, time.time() - days * 86400 if days else None)
-    if not board:
-        await interaction.response.send_message(f"Nobody has any {cfg.name} yet! Use `/points give` to start.")
-        return
-    medals = ["🥇", "🥈", "🥉"]
-    lines = [f"{medals[i] if i < 3 else f'`#{i + 1}`'} <@{uid}> — {cfg.fmt(pts)}" for i, (uid, pts) in enumerate(board)]
-    title = f"{cfg.emoji} Top {cfg.name}" + (f" (last {days} days)" if days else "")
-    embed = discord.Embed(title=title, description="\n".join(lines), color=0xFFC107)
-    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    await show_points_leaderboard(interaction, period.value if period else 0)
 
 
 @points_group.command(name="history", description="The last 10 points given or received")
@@ -746,15 +1357,23 @@ async def points_history(interaction: discord.Interaction, user: discord.Member 
     if not rows:
         await interaction.response.send_message(f"No {cfg.name} history for {user.display_name} yet.", ephemeral=True)
         return
-    how = {"give": "", "react": " (reaction)", "admin": " (admin)"}
+    how = {"give": "", "react": "  ·  reaction", "admin": "  ·  admin"}
     lines = []
     for r in rows:
-        sign = "+" if r["amount"] > 0 else ""
-        line = f"<t:{int(r['created_at'])}:R> <@{r['from_id']}> → <@{r['to_id']}>: **{sign}{r['amount']}**{how.get(r['kind'], '')}"
+        amount, received = r["amount"], r["to_id"] == user.id
+        if r["kind"] == "admin":
+            line = f"🛠️ **{amount:+}** by <@{r['from_id']}>"
+        elif received:
+            line = f"📥 **+{amount}** from <@{r['from_id']}>"
+        else:
+            line = f"📤 **{amount}** to <@{r['to_id']}>"
+        line += f"{how.get(r['kind'], '')}  ·  <t:{int(r['created_at'])}:R>"
         if r["reason"] and r["kind"] != "react":
-            line += f" — *{r['reason']}*"
+            line += f"\n> {r['reason']}"
         lines.append(line)
-    embed = discord.Embed(title=f"📜 {user.display_name}'s {cfg.name} history", description="\n".join(lines), color=0x607D8B)
+    embed = discord.Embed(description="\n".join(lines), color=0x607D8B)
+    embed.set_author(name=f"{user.display_name}'s {cfg.name} history", icon_url=user.display_avatar.url)
+    embed.set_footer(text=f"Balance: {bot.db.points_balance(interaction.guild_id, user.id):,} {cfg.name}  ·  last 10 changes")
     await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
 

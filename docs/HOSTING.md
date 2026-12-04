@@ -84,4 +84,8 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | The beta service has no Variables | Variables belong to one environment and a new service starts empty | Add them in the beta service's Variables tab (see the Beta section) |
 | Railway changes don't seem to do anything | Changes are waiting to be applied | Click the purple **Deploy / Apply changes** bar at the top |
 | *"Integration requires code grant"* when inviting the bot | "Requires OAuth2 Code Grant" is turned on | Developer Portal → Bot tab: turn it off |
+| `/profile` says *"Something went wrong drawing that profile card"*, and the log mentions `cannot open resource` or `Inter-` | The font files are missing from the image | Check that `assets/fonts/` is in GitHub and the Dockerfile has `COPY assets/fonts ./assets/fonts` |
+| `No module named 'PIL'` | Pillow isn't installed | It's in `requirements.txt`. Locally run `py -m pip install -r requirements.txt` again. |
+| `/customize` says a theme is 🔒 locked | Themes unlock at a level | See `/levels rewards list`. Admins can use `/levels set` for testing. |
+| Nobody gets XP from chatting | Chat XP is turned off, or the bot can't read messages | `/levels settings` → `chat_xp: True`. Also check Message Content Intent. |
 | `PyNaCl is not installed` / `davey is not installed` warnings | Voice libraries aren't installed | Harmless. Ignore them, since the bot doesn't use voice. |

@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-04: new look, profiles and levels (on `beta`)
+**Profiles**
+- `/profile [user]` shows a **profile card image**: avatar, level and XP bar, rank, bio, favorite animal, and stats (animals, catch score, points, fastest catch)
+- `/customize` changes your card: a **bio**, an **accent colour** (10 named colours or any hex code), a **background theme** and your **favorite animal** (one you've caught)
+- 8 themes. Midnight and Forest are free; Ocean, Sunset, Candy, Ember, Aurora and Cosmic unlock at levels 5, 10, 15, 20, 30 and 50
+
+**Levels**
+- Everyone earns **XP** per server: chatting (15–25 XP, at most once a minute), catching (10 XP for Common up to 250 for Cosmic) and receiving points (10 XP per point)
+- Level-up messages show new levels, unlocked themes and roles. Admins choose where they go, or turn them off, with `/levels settings`; they can also turn off chat XP there
+- Level roles: `/levels rewards add @role 10` gives a role at level 10. `/levels set` lets admins set someone's level
+
+**New layouts**
+- Spawns show the species, rarity tier with an icon, chance and reward; Legendary and rarer get a 🚨 alert
+- Catches show score, XP, Dex progress and a 🆕 badge for a first catch
+- `/collection` shows Dex progress and every rarity, with 🔒 for ones you haven't found yet
+- `/leaderboard` has three boards: catches, levels and points, and shows your own rank
+- `/points give`, `/points balance` (with progress to the next reward role) and `/points history` (received 📥 / given 📤) are redesigned
+- New `/help` with every command
+
+**Technical**
+- New file `cards.py` draws the profile card with the Pillow library (added to `requirements.txt`), using the Inter font in `assets/fonts` (free license, `OFL.txt`)
+- New tables `levels`, `level_config`, `level_reward_roles` and `profiles`, created automatically. Existing data isn't touched.
+
 ## 2026-12-04: beta test bot
 - Added a second bot, **Leashbot Beta**, for trying out changes in a private test server before they reach the real bot
 - New `beta` branch on GitHub, deployed by a new Railway environment `beta` with its own token and its own Volume

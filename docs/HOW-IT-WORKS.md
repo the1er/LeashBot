@@ -26,8 +26,10 @@ The **token is never on GitHub**. It lives in Railway's *Variables* and in your 
 | File | Purpose |
 |---|---|
 | `bot.py` | The whole bot (see below) |
-| `requirements.txt` | Python libraries to install: `discord.py`, `python-dotenv` |
-| `Dockerfile` | The recipe Railway uses: Python 3.13, install the libraries, run `bot.py` |
+| `cards.py` | Draws the `/profile` card image, and lists the profile **themes** (see *Profiles* below) |
+| `assets/fonts/` | The Inter font used on the profile card, with its free license (`OFL.txt`) |
+| `requirements.txt` | Python libraries to install: `discord.py`, `python-dotenv`, `pillow` (for drawing images) |
+| `Dockerfile` | The recipe Railway uses: Python 3.13, install the libraries, copy `bot.py`, `cards.py` and the fonts, run `bot.py` |
 | `.env.example` | A template listing every setting. Copy it to `.env` for local use. |
 | `.env` | **Your secrets** (not in Git). Only exists on your PC. |
 | `.gitignore` | Keeps `.env`, the database and other junk out of Git |
@@ -52,19 +54,19 @@ The file is split into sections, top to bottom:
 
 2. **Rarity tiers and species.** The bot isn't dog-only anymore. Every animal is a *species*, and they all share the same 9 rarity **tiers**:
 
-   | Tier | Chance | Points | Dog name |
-   |---|---|---|---|
-   | Common | 45% | 1 | 🐕 Mutt |
-   | Uncommon | 25% | 2 | 🐶 Puppy |
-   | Rare | 15% | 5 | 🦮 Good Boy |
-   | Super Rare | 8% | 10 | 🐩 Fluffy |
-   | Epic | 4% | 25 | 🐺 Husky |
-   | Mythic | 1.8% | 50 | ✨ Sparkle Shiba |
-   | Legendary | 0.8% | 100 | 👑 Royal Corgi |
-   | Rainbow | 0.3% | 250 | 🌈 Rainbow Doggo |
-   | Cosmic | 0.1% | 1000 | 🌌 Cosmic Hound |
+   | Tier | Icon | Chance | Catch score | XP | Dog name |
+   |---|---|---|---|---|---|
+   | Common | ⚪ | 45% | 1 | 10 | 🐕 Mutt |
+   | Uncommon | 🟢 | 25% | 2 | 15 | 🐶 Puppy |
+   | Rare | 🔵 | 15% | 5 | 25 | 🦮 Good Boy |
+   | Super Rare | 💠 | 8% | 10 | 35 | 🐩 Fluffy |
+   | Epic | 🟣 | 4% | 25 | 50 | 🐺 Husky |
+   | Mythic | 🔮 | 1.8% | 50 | 75 | ✨ Sparkle Shiba |
+   | Legendary | 🌟 | 0.8% | 100 | 100 | 👑 Royal Corgi |
+   | Rainbow | 🌈 | 0.3% | 250 | 150 | 🌈 Rainbow Doggo |
+   | Cosmic | 🌌 | 0.1% | 1000 | 250 | 🌌 Cosmic Hound |
 
-   The chance and points live in `TIERS`. Each species gives the 9 tiers its own names and emojis, so a Common dog is a "Mutt" and a Common cat could be an "Alley Cat".
+   The chance, catch score, icon and XP live in `TIERS`. Legendary and rarer spawns get a 🚨 alert (`HYPE_TIER`). Each species gives the 9 tiers its own names and emojis, so a Common dog is a "Mutt" and a Common cat could be an "Alley Cat".
 
    When a spawn happens, the bot first picks a species (all equally likely), then a tier.
 
@@ -77,17 +79,19 @@ The file is split into sections, top to bottom:
    ```
    The parts are: a **key** (`"cat"`, saved in the database, so never change it once people have caught some), the name, the plural, an emoji, the **catch word**, and exactly 9 rarity names from Common to Cosmic. Only dogs have a photo source so far (`random_image`). Other animals spawn without a picture until one is added.
 
-3. **Database** (`Database` class, SQLite). It has three tables:
+3. **Database** (`Database` class, SQLite). The animal-catching part has three tables:
    - `guild_config` stores which channel each server uses for spawns
    - `catches` stores how many of each species + rarity every player caught, per server
    - Older databases (from before species existed) are upgraded automatically on startup: the bot adds the `species` column and marks every existing catch as a dog. Nobody loses anything.
    - `player_stats` stores each player's fastest catch time
    - The **points system** has four tables of its own (see *The points system* below): `points_config`, `points_balances`, `points_log` and `points_reward_roles`. They're created automatically when the bot starts.
+   - **Levels and profiles** have four more: `levels` (each player's total XP per server), `level_config` (per-server level settings), `level_reward_roles` and `profiles` (bio, colour, theme, favorite animal). Also created automatically.
 
 4. **The bot** (`LeashBot` class):
    - **`spawn_loop`** runs every 15 seconds. For each configured channel with no dog waiting, it checks whether that channel's random timer has run out, then calls `spawn_dog`.
    - **`spawn_animal`** picks a species and a rarity, grabs a photo (for dogs: a random one from the free [dog.ceo](https://dog.ceo/dog-api/) API), and posts the "A wild … appeared!" card.
-   - **`on_message`** runs whenever someone types the waiting animal's catch word (`woof` for a dog). The animal is removed from the waiting list immediately, so only the first person wins. The catch is saved, the card changes to "caught by X in 3.21s", and the next spawn is scheduled.
+   - **`on_message`** runs for every message. If it's the waiting animal's catch word (`woof` for a dog), the animal is removed from the waiting list immediately, so only the first person wins, and **`handle_catch`** saves it, changes the card to "caught by X in 3.21s" (with score, XP and Dex progress), and schedules the next spawn. Any other message gives chat XP (at most once a minute per person).
+   - **`grant_xp`** adds XP. When someone levels up, it hands out level roles and posts the level-up message.
    - Spawns waiting to be caught are kept **in memory only**. If the bot restarts, an uncaught animal just disappears.
 
 5. **Slash commands**
@@ -97,10 +101,14 @@ The file is split into sections, top to bottom:
    | `/setup [channel]` | Manage Server | Start spawning in a channel (the first animal arrives in 10–30s) |
    | `/stop` | Manage Server | Stop spawning in this server |
    | `/forcespawn [species] [tier]` | Manage Server | Spawn an animal right now; both options are optional |
-   | `/collection [user]` | Everyone | Your collection grouped by species, with points and fastest catch |
-   | `/leaderboard` | Everyone | Top 10 by points (all species together) |
-   | `/dex` | Everyone | Every species and rarity, with chances and catch words |
+   | `/collection [user]` | Everyone | Your collection per species: every rarity (🔒 if not found yet), Dex progress, score and fastest catch |
+   | `/leaderboard [board]` | Everyone | Top 10 by catch score (default), level or points, plus your own rank |
+   | `/dex` | Everyone | Every species and rarity, with chances, score, XP and catch words |
+   | `/profile [user]` | Everyone | The profile card image, see *Profiles* below |
+   | `/customize` | Everyone | Change your own profile card |
+   | `/help` | Everyone | Every command |
    | `/points ...` | Everyone / admins | The points system, see below |
+   | `/levels ...` | Everyone / admins | Level settings and rewards, see *Levels* below |
 
 ## The points system
 
@@ -139,9 +147,53 @@ Next to catching animals, members can give each other **points** for anything: h
 **Why "admins only" is checked in the code:** Discord can only hide a whole command like `/points` from non-admins, not single subcommands. So the admin subcommands check the *Manage Server* permission themselves and reply "Only admins can do that" to everyone else.
 
 
+## Levels
+
+Everyone has XP **per server**, and XP makes your level.
+
+| How | XP |
+|---|---|
+| Chatting | 15–25 per message, at most once a minute per person (`CHAT_XP`, `CHAT_XP_COOLDOWN`), so spamming doesn't help |
+| Catching an animal | 10 (Common) up to 250 (Cosmic), see the tier table above |
+| Receiving points | 10 per point (`XP_PER_POINT`), from `/points give` or a reaction. Points that admins add don't give XP. |
+
+**The level curve** (`xp_to_next` in `bot.py`): going from level *n* to *n+1* takes `5·n² + 50·n + 100` XP. So level 1 takes 100 XP, level 10 takes 1,100 more, and level 30 takes 6,100 more. Early levels come quickly; later ones take a while.
+
+**Level-up messages** show the new level, any theme it unlocks and any new role. With `/levels settings` admins choose where they go (where it happened, a fixed channel, or off) and whether chatting gives XP.
+
+**Level roles:** `/levels rewards add @role 10` gives that role at level 10. As with points reward roles, the bot needs **Manage Roles** and its role must be above the reward role. Roles are never taken away automatically. `/levels set` lets admins set anyone's level (for example to move people over from another level bot).
+
+## Profiles
+
+`/profile` draws a card image with `cards.py`: avatar, level and XP bar, rank, Dex progress, bio, favorite animal, and four stats (animals, catch score, points, fastest catch). The points label uses the server's own points name.
+
+With `/customize`, everyone sets (only fill in what you want to change):
+- **bio**: up to 150 characters; `-` removes it
+- **color**: one of 10 named colours, or any hex code like `#FF9F43`. Used for the avatar ring, level badge, XP bar and your embeds.
+- **theme**: the card background
+- **favorite**: an animal you've caught (the list only shows yours)
+
+You see a private preview of your card after every change.
+
+**Themes** (in `THEMES` in `cards.py`):
+
+| Theme | Unlocks at |
+|---|---|
+| Midnight (with paw prints, the default), Forest | right away |
+| Ocean | level 5 |
+| Sunset | level 10 |
+| Candy | level 15 |
+| Ember | level 20 |
+| Aurora (with stars) | level 30 |
+| Cosmic (with stars) | level 50 |
+
+Adding a theme means adding a line to `THEMES`: a key (saved in the database, never change it), a name, the unlock level, two gradient colours and an optional pattern (`paws`, `dots` or `stars`).
+
+The card font has no emoji or Chinese/Japanese/Korean characters, so those are left out of names and bios on the card. If a name has nothing else, the card shows the username.
+
 ## Discord settings the bot needs
 - **Installation:** Guild Install only
 - **Scopes:** `bot` and `applications.commands`
 - **Permissions** (`268520448`): View Channels, Send Messages, Embed Links, Read Message History, Manage Roles. Before the points system it was `84992` (without Manage Roles), which still works for everything except reward roles.
-- **Role order:** for points reward roles, the bot's role must be above them in Server Settings → Roles
+- **Role order:** for points and level reward roles, the bot's role must be above them in Server Settings → Roles
 - **Privileged intents:** **Message Content Intent ON**. Without it, the bot can't read catch words like `woof` and crashes at startup.
