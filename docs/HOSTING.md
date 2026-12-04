@@ -35,13 +35,13 @@ main branch ──▶ Railway "production"       ──▶ Leashbot      ──�
 - In the test server: Server Settings → Roles, drag the beta bot's role above any role you want to use as a points reward.
 
 **2. The beta environment in Railway:**
-1. In the project, open the environment menu at the top → **New Environment** → name it `beta` (duplicating production is fine).
-2. In the beta environment, open the bot service → Settings → **Source**: set the branch to `beta`.
+1. In the project, open the environment menu at the top → **New Environment** → name it `beta`. An empty environment is what we used: it starts with no service, which is safer than duplicating production (a copy would also copy the real bot's token).
+2. In the beta environment: **+ Create → GitHub Repo → `the1er/LeashBot`**. A first deploy may fail because the token is missing; that's fine. Then open the new service → Settings → **Source**: set the branch to `beta`.
 3. **Variables** (beta environment only):
    - `DISCORD_TOKEN` = the **beta** bot's token
    - `DEV_GUILD_ID` = the test server's ID (commands then appear instantly). Copy it with Developer Mode on: right-click the server → Copy Server ID.
-4. Make sure the beta service has **its own Volume** at `/data`, so test data never mixes with the real data.
-5. Deploy, and check the logs for `Logged in as Leashbot Beta…`.
+4. Add a **Volume** to the beta service (+ Create → Volume, or right-click the service) with mount path `/data`. It's the beta bot's own, so test data never mixes with the real data.
+5. Click the purple **Deploy / Apply changes** bar at the top (Railway doesn't apply setting changes until you do). Then and check the logs for `Logged in as Leashbot Beta…`.
 
 **Cost:** the beta bot uses about as much as the real one. Keep an eye on Railway's usage page. To save money, you can remove the beta service's deployment when you're not testing, and redeploy when you are.
 
@@ -77,5 +77,7 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | Everything happens twice (two spawns, double replies) | Two copies are running with the **same token** (beta and production, or your PC and Railway) | Each copy needs its own bot: beta uses the Leashbot Beta token only. Check `DISCORD_TOKEN` in each Railway environment. |
 | The beta bot runs old code, or the real bot got a beta change | An environment follows the wrong branch | Railway → that environment → service → Settings → Source: beta follows `beta`, production follows `main` |
 | Test catches show up in the real server, or the beta bot sees real data | Both environments share one Volume | Give the beta service its own Volume at `/data` |
+| A new Railway environment won't deploy / has nothing in it | It was created empty, so it has no service yet | In that environment: + Create → GitHub Repo → `the1er/LeashBot`, then set branch, variables and Volume |
+| Railway changes don't seem to do anything | Changes are waiting to be applied | Click the purple **Deploy / Apply changes** bar at the top |
 | *"Integration requires code grant"* when inviting the bot | "Requires OAuth2 Code Grant" is turned on | Developer Portal → Bot tab: turn it off |
 | `PyNaCl is not installed` / `davey is not installed` warnings | Voice libraries aren't installed | Harmless. Ignore them, since the bot doesn't use voice. |
