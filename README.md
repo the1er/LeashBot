@@ -1,6 +1,8 @@
-# 🐶 Dog Bot
+# 🐾 Leashbot
 
-Wild dogs show up in a channel of your Discord server. The first person to type `woof` catches the dog. Rarer dogs are worth more points.
+Wild animals show up in a channel of your Discord server. The first person to type the animal's catch word (`woof` for a dog) catches it. Rarer animals are worth more points.
+
+*Leashbot used to be called Dog Bot.*
 
 📚 **Docs:** [How it works](docs/HOW-IT-WORKS.md) · [Hosting & troubleshooting](docs/HOSTING.md) · [Changelog](CHANGELOG.md)
 
@@ -9,10 +11,26 @@ Wild dogs show up in a channel of your Discord server. The first person to type 
 |---|---|
 | `/setup [channel]` | Makes dogs start spawning in a channel (admins only) |
 | `/stop` | Stops spawning in this server (admins only) |
-| `/forcespawn [rarity]` | Spawns a dog right away (admins only, useful for testing) |
-| `/kennel [user]` | Shows the dogs you or someone else caught |
+| `/forcespawn [species] [tier]` | Spawns an animal right away (admins only, useful for testing) |
+| `/collection [user]` | Shows the animals you or someone else caught |
 | `/leaderboard` | Shows the top 10 catchers in this server |
-| `/dogdex` | Lists every rarity with its spawn chance |
+| `/dex` | Lists every animal and rarity with its spawn chance |
+
+### Points
+Members can also give each other points for anything: helping out, winning a game, a good meme. Each server chooses what the points are called.
+
+| Command | What it does |
+|---|---|
+| `/points give @user [amount] [reason]` | Gives someone points (or react to their message with ⭐) |
+| `/points balance [user]` | Shows how many points someone has |
+| `/points leaderboard [period]` | Top 10, all time or the last 7 / 30 days |
+| `/points history [user]` | The last 10 points given or received |
+| `/points rewards list` | Roles you get automatically at a number of points |
+| `/points add` / `/points remove` | Adjusts someone's points (admins only) |
+| `/points config show` / `set` | Name, emoji, daily limit, cooldown, who can give, reactions (admins only) |
+| `/points rewards add` / `remove` | Sets up reward roles (admins only) |
+
+More animals than dogs are on the way: each animal is a "species" with its own catch word. See [How it works](docs/HOW-IT-WORKS.md) for how to add one.
 
 Rarities, from most to least common: Mutt, Puppy, Good Boy, Fluffy, Husky, Sparkle Shiba, Royal Corgi, Rainbow Doggo, Cosmic Hound (0.1% chance). Each spawn shows a random real dog photo from the free [dog.ceo](https://dog.ceo/dog-api/) API.
 
@@ -24,7 +42,7 @@ Rarities, from most to least common: Mutt, Puppy, Good Boy, Fluffy, Husky, Spark
 3. On the same tab, turn on **Message Content Intent**. The bot needs it to read `woof`.
 4. Go to **OAuth2 → URL Generator**:
    - Scopes: `bot` and `applications.commands`
-   - Bot permissions: `Send Messages`, `Embed Links`, `Read Message History`, `View Channels`
+   - Bot permissions: `Send Messages`, `Embed Links`, `Read Message History`, `View Channels`, and `Manage Roles` (only needed for points reward roles)
 5. Open the generated URL and invite the bot to your server.
 
 ## 2. Run it on your computer
@@ -40,7 +58,7 @@ To make slash commands show up instantly while you test, set `DEV_GUILD_ID` in `
 In Discord, run `/setup`, then `/forcespawn`, and type `woof`.
 
 ## 3. Host it 24/7
-The bot keeps its data in a SQLite file (`dogbot.db`). Whatever host you pick needs **persistent storage**. Otherwise everyone's kennels get wiped on every redeploy.
+The bot keeps its data in a SQLite file (`dogbot.db`). Whatever host you pick needs **persistent storage**. Otherwise everyone's collections get wiped on every redeploy.
 
 | Option | Cost | Notes |
 |---|---|---|
@@ -51,8 +69,8 @@ The bot keeps its data in a SQLite file (`dogbot.db`). Whatever host you pick ne
 
 **On a VPS (Ubuntu)**, with Docker:
 ```bash
-docker build -t dogbot .
-docker run -d --name dogbot --restart unless-stopped --env-file .env -v dogbot-data:/data dogbot
+docker build -t leashbot .
+docker run -d --name leashbot --restart unless-stopped --env-file .env -v leashbot-data:/data leashbot
 ```
 
 ## Ideas for next features
@@ -61,3 +79,4 @@ docker run -d --name dogbot --restart unless-stopped --env-file .env -v dogbot-d
 - Trading or gifting dogs between players
 - Treats or a shop that spends points to raise rare spawn odds
 - Dog names and breeds pulled from the photo
+- Points: a shop to spend them on, small points for being active in chat, and a weekly "top of the week" announcement
