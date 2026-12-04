@@ -41,7 +41,7 @@ main branch ──▶ Railway "production"       ──▶ Leashbot      ──�
    - `DISCORD_TOKEN` = the **beta** bot's token
    - `DEV_GUILD_ID` = the test server's ID (commands then appear instantly). Copy it with Developer Mode on: right-click the server → Copy Server ID.
 4. Add a **Volume** to the beta service (+ Create → Volume, or right-click the service) with mount path `/data`. It's the beta bot's own, so test data never mixes with the real data.
-5. Click the purple **Deploy / Apply changes** bar at the top (Railway doesn't apply setting changes until you do). Then and check the logs for `Logged in as Leashbot Beta…`.
+5. Click the purple **Deploy / Apply changes** bar at the top (Railway doesn't apply setting changes until you do). Then check the logs for `Logged in as Leashbot Beta…`.
 
 **Cost:** the beta bot uses about as much as the real one. Keep an eye on Railway's usage page. To save money, you can remove the beta service's deployment when you're not testing, and redeploy when you are.
 
