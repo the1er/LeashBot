@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-04: big and small profiles, activity tracking (on `beta`)
+- `/profile` is now the **big card**: everything from before, plus an activity section with all-time messages, voice time, a **daily streak** and a **30-day chart** of messages per day
+- New `/rank`: a **small card** with name, rank, level, XP bar, messages, streak and animals
+- **Activity tracking**: the bot counts messages and time in voice channels per person per day (UTC). Only the counts are saved, never what people write. The AFK channel doesn't count.
+- `/leaderboard` has two new boards: 💬 messages and 🎙️ voice time, both over the last 7 days
+- New `/serverstats`: messages, voice time and active members for today, 7 and 30 days, the busiest day and this week's top chatters and voice users
+- New table `activity`, created automatically
+
 ## 2026-12-04: new look, profiles and levels (on `beta`)
 **Profiles**
 - `/profile [user]` shows a **profile card image**: avatar, level and XP bar, rank, bio, favorite animal, and stats (animals, catch score, points, fastest catch)

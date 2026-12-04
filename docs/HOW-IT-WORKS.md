@@ -85,12 +85,15 @@ The file is split into sections, top to bottom:
    - Older databases (from before species existed) are upgraded automatically on startup: the bot adds the `species` column and marks every existing catch as a dog. Nobody loses anything.
    - `player_stats` stores each player's fastest catch time
    - The **points system** has four tables of its own (see *The points system* below): `points_config`, `points_balances`, `points_log` and `points_reward_roles`. They're created automatically when the bot starts.
+   - `activity` counts messages and voice seconds per person per day (see *Activity* below).
    - **Levels and profiles** have four more: `levels` (each player's total XP per server), `level_config` (per-server level settings), `level_reward_roles` and `profiles` (bio, colour, theme, favorite animal). Also created automatically.
 
 4. **The bot** (`LeashBot` class):
    - **`spawn_loop`** runs every 15 seconds. For each configured channel with no dog waiting, it checks whether that channel's random timer has run out, then calls `spawn_dog`.
    - **`spawn_animal`** picks a species and a rarity, grabs a photo (for dogs: a random one from the free [dog.ceo](https://dog.ceo/dog-api/) API), and posts the "A wild … appeared!" card.
    - **`on_message`** runs for every message. If it's the waiting animal's catch word (`woof` for a dog), the animal is removed from the waiting list immediately, so only the first person wins, and **`handle_catch`** saves it, changes the card to "caught by X in 3.21s" (with score, XP and Dex progress), and schedules the next spawn. Any other message gives chat XP (at most once a minute per person).
+   - Every message (from a person, in a server) adds 1 to that person's message count for today.
+   - **`on_voice_state_update`** notices people joining and leaving voice; **`voice_loop`** saves voice time every 5 minutes (see *Activity* below).
    - **`grant_xp`** adds XP. When someone levels up, it hands out level roles and posts the level-up message.
    - Spawns waiting to be caught are kept **in memory only**. If the bot restarts, an uncaught animal just disappears.
 
@@ -102,9 +105,11 @@ The file is split into sections, top to bottom:
    | `/stop` | Manage Server | Stop spawning in this server |
    | `/forcespawn [species] [tier]` | Manage Server | Spawn an animal right now; both options are optional |
    | `/collection [user]` | Everyone | Your collection per species: every rarity (🔒 if not found yet), Dex progress, score and fastest catch |
-   | `/leaderboard [board]` | Everyone | Top 10 by catch score (default), level or points, plus your own rank |
+   | `/leaderboard [board]` | Everyone | Top 10 by catch score (default), level, points, messages (7 days) or voice time (7 days), plus your own rank |
    | `/dex` | Everyone | Every species and rarity, with chances, score, XP and catch words |
-   | `/profile [user]` | Everyone | The profile card image, see *Profiles* below |
+   | `/profile [user]` | Everyone | The big profile card image, see *Profiles* below |
+   | `/rank [user]` | Everyone | The small card: level, rank and XP bar |
+   | `/serverstats` | Everyone | Server activity: today, 7 and 30 days |
    | `/customize` | Everyone | Change your own profile card |
    | `/help` | Everyone | Every command |
    | `/points ...` | Everyone / admins | The points system, see below |
@@ -165,7 +170,9 @@ Everyone has XP **per server**, and XP makes your level.
 
 ## Profiles
 
-`/profile` draws a card image with `cards.py`: avatar, level and XP bar, rank, Dex progress, bio, favorite animal, and four stats (animals, catch score, points, fastest catch). The points label uses the server's own points name.
+There are two cards, both drawn by `cards.py` in the person's colour and theme:
+- **`/profile` (big):** avatar, level and XP bar, rank, Dex progress, bio, favorite animal, four stats (animals, catch score, points, fastest catch; the points label uses the server's own points name), and an **activity** section: all-time messages, voice time, streak and a chart of messages per day over the last 30 days. Today's bar is a bit brighter.
+- **`/rank` (small):** avatar, name, rank, level, XP bar, and messages, streak and animals in one line.
 
 With `/customize`, everyone sets (only fill in what you want to change):
 - **bio**: up to 150 characters; `-` removes it
@@ -190,6 +197,19 @@ You see a private preview of your card after every change.
 Adding a theme means adding a line to `THEMES`: a key (saved in the database, never change it), a name, the unlock level, two gradient colours and an optional pattern (`paws`, `dots` or `stars`).
 
 The card font has no emoji or Chinese/Japanese/Korean characters, so those are left out of names and bios on the card. If a name has nothing else, the card shows the username.
+
+## Activity
+
+The bot keeps count of how active everyone is, per server, in the `activity` table: one row per person per day, with the number of **messages** and the **seconds in voice**.
+
+- **Only counts are stored**, never what anyone writes or says.
+- **Days are in UTC.** That's 1:00 in the Netherlands in winter (2:00 in summer). Messages just after midnight Dutch time count for the day before.
+- **Messages:** every message in the server counts, including catch words. (Chat XP is separate: that's at most once a minute.)
+- **Voice:** the bot notes when someone joins a voice channel and adds the time when they leave. The AFK channel doesn't count. While someone is in voice, the time is saved every 5 minutes (`voice_loop`), so a restart or redeploy loses at most 5 minutes. When the bot starts, it also picks up people who are already in voice.
+- **Streak:** days in a row with at least one message or some voice time. Today still counts as "not over yet": if you were active yesterday but not yet today, your streak stays.
+- Tracking started on 4 December 2026 on beta (and on the day this reaches production there). Activity from before then isn't known.
+
+Where it shows up: the big `/profile` card, the small `/rank` card, the messages and voice boards in `/leaderboard`, and `/serverstats`.
 
 ## Discord settings the bot needs
 - **Installation:** Guild Install only

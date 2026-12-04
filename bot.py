@@ -13,6 +13,7 @@ import random
 import sqlite3
 import time
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 
 import aiohttp
 import discord
@@ -20,7 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from cards import DEFAULT_THEME, THEME_LOOKUP, THEMES, ProfileData, render_profile
+from cards import DEFAULT_THEME, THEME_LOOKUP, THEMES, ProfileData, render_profile, render_rank, voice_text
 
 load_dotenv()
 
@@ -145,6 +146,15 @@ CHAT_XP = (15, 25)        # random XP for a chat message...
 CHAT_XP_COOLDOWN = 60     # ...at most once a minute per person, so spamming doesn't help
 XP_PER_POINT = 10         # XP for every point someone gives you (/points give or a reaction)
 # Catching gives the XP of the animal's tier (see TIERS: 10 for Common up to 250 for Cosmic)
+
+
+def utc_today() -> date:
+    """Activity is counted per day in UTC (the same day for everyone, wherever they live)."""
+    return datetime.now(timezone.utc).date()
+
+
+def short_date(d: date) -> str:
+    return f"{d:%b} {d.day}"  # "Nov 5" (works on Windows too, unlike %-d)
 
 
 def xp_to_next(level: int) -> int:
@@ -279,6 +289,16 @@ class Database:
                 level    INTEGER NOT NULL,
                 PRIMARY KEY (guild_id, role_id)
             );
+            -- activity: counts only (never message text), one row per person per day (UTC)
+            CREATE TABLE IF NOT EXISTS activity (
+                guild_id      INTEGER NOT NULL,
+                user_id       INTEGER NOT NULL,
+                day           TEXT    NOT NULL,   -- e.g. 2026-12-04
+                messages      INTEGER NOT NULL DEFAULT 0,
+                voice_seconds INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id, day)
+            );
+            CREATE INDEX IF NOT EXISTS activity_guild_day ON activity (guild_id, day);
             CREATE TABLE IF NOT EXISTS profiles (
                 guild_id    INTEGER NOT NULL,
                 user_id     INTEGER NOT NULL,
@@ -565,6 +585,86 @@ class Database:
         )
         return [(r["role_id"], r["level"]) for r in rows]
 
+    # activity
+    def add_activity(self, guild_id: int, user_id: int, messages: int = 0, voice_seconds: int = 0):
+        self.conn.execute(
+            "INSERT INTO activity (guild_id, user_id, day, messages, voice_seconds) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id, day) DO UPDATE SET "
+            "messages = messages + excluded.messages, voice_seconds = voice_seconds + excluded.voice_seconds",
+            (guild_id, user_id, utc_today().isoformat(), messages, voice_seconds),
+        )
+        self.conn.commit()
+
+    def activity_totals(self, guild_id: int, user_id: int) -> tuple[int, int]:
+        """All-time (messages, voice seconds)."""
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(messages), 0) AS m, COALESCE(SUM(voice_seconds), 0) AS v FROM activity "
+            "WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        ).fetchone()
+        return row["m"], row["v"]
+
+    def activity_daily(self, guild_id: int, user_id: int, days: int = 30) -> list[int]:
+        """Messages per day for the last `days` days (oldest first, today last)."""
+        start = utc_today() - timedelta(days=days - 1)
+        rows = self.conn.execute(
+            "SELECT day, messages FROM activity WHERE guild_id = ? AND user_id = ? AND day >= ?",
+            (guild_id, user_id, start.isoformat()),
+        )
+        per_day = {r["day"]: r["messages"] for r in rows}
+        return [per_day.get((start + timedelta(days=i)).isoformat(), 0) for i in range(days)]
+
+    def activity_streak(self, guild_id: int, user_id: int) -> int:
+        """Days in a row with at least one message or some voice time, ending today (or yesterday)."""
+        rows = self.conn.execute(
+            "SELECT day FROM activity WHERE guild_id = ? AND user_id = ? AND (messages > 0 OR voice_seconds > 0) "
+            "ORDER BY day DESC LIMIT 400", (guild_id, user_id)
+        )
+        days = {r["day"] for r in rows}
+        day = utc_today()
+        if day.isoformat() not in days:
+            day -= timedelta(days=1)  # today isn't over yet: a streak still counts if you were active yesterday
+        streak = 0
+        while day.isoformat() in days:
+            streak += 1
+            day -= timedelta(days=1)
+        return streak
+
+    def activity_leaderboard(self, guild_id: int, column: str, days: int) -> list[tuple[int, int]]:
+        """(user_id, total) for 'messages' or 'voice_seconds' over the last `days` days, top 10."""
+        assert column in ("messages", "voice_seconds")
+        since = (utc_today() - timedelta(days=days - 1)).isoformat()
+        rows = self.conn.execute(
+            f"SELECT user_id, SUM({column}) AS total FROM activity WHERE guild_id = ? AND day >= ? "
+            "GROUP BY user_id HAVING total > 0 ORDER BY total DESC LIMIT 10", (guild_id, since)
+        )
+        return [(r["user_id"], r["total"]) for r in rows]
+
+    def activity_rank(self, guild_id: int, user_id: int, column: str, days: int) -> tuple[int | None, int]:
+        """(rank or None, own total) on an activity board."""
+        assert column in ("messages", "voice_seconds")
+        since = (utc_today() - timedelta(days=days - 1)).isoformat()
+        totals = self.conn.execute(
+            f"SELECT user_id, SUM({column}) AS total FROM activity WHERE guild_id = ? AND day >= ? GROUP BY user_id",
+            (guild_id, since),
+        ).fetchall()
+        mine = next((r["total"] for r in totals if r["user_id"] == user_id), 0)
+        if not mine:
+            return None, 0
+        return sum(1 for r in totals if r["total"] > mine) + 1, mine
+
+    def server_activity(self, guild_id: int, days: int) -> dict:
+        since = (utc_today() - timedelta(days=days - 1)).isoformat()
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(messages), 0) AS m, COALESCE(SUM(voice_seconds), 0) AS v, "
+            "COUNT(DISTINCT user_id) AS people FROM activity WHERE guild_id = ? AND day >= ?", (guild_id, since)
+        ).fetchone()
+        busiest = self.conn.execute(
+            "SELECT day, SUM(messages) AS m FROM activity WHERE guild_id = ? AND day >= ? "
+            "GROUP BY day ORDER BY m DESC LIMIT 1", (guild_id, since)
+        ).fetchone()
+        return {"messages": row["m"], "voice": row["v"], "people": row["people"],
+                "busiest": (busiest["day"], busiest["m"]) if busiest and busiest["m"] else None}
+
     # profiles
     def profile(self, guild_id: int, user_id: int) -> Profile:
         row = self.conn.execute("SELECT * FROM profiles WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)).fetchone()
@@ -603,6 +703,7 @@ class LeashBot(commands.Bot):
         self.next_spawn: dict[int, float] = {}     # channel_id -> unix time of next spawn
         self.http_session: aiohttp.ClientSession | None = None
         self.last_chat_xp: dict[tuple[int, int], float] = {}  # (guild, user) -> last time chat gave XP
+        self.voice_since: dict[tuple[int, int], float] = {}   # (guild, user) -> when we last counted their voice time
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5))
@@ -615,8 +716,10 @@ class LeashBot(commands.Bot):
             await self.tree.sync()
             log.info("Synced global commands (can take a while to show up the first time)")
         self.spawn_loop.start()
+        self.voice_loop.start()
 
     async def close(self):
+        self.save_voice_time()
         if self.http_session:
             await self.http_session.close()
         await super().close()
@@ -685,10 +788,51 @@ class LeashBot(commands.Bot):
 
     async def on_ready(self):
         log.info("Logged in as %s (in %d servers)", self.user, len(self.guilds))
+        # people who were already in voice when the bot (re)started
+        for guild in self.guilds:
+            for channel in guild.voice_channels + guild.stage_channels:
+                if channel == guild.afk_channel:
+                    continue
+                for member in channel.members:
+                    if not member.bot:
+                        self.voice_since.setdefault((guild.id, member.id), time.time())
+
+    # ----- activity: voice time ----- #
+    def save_voice_time(self, only: tuple[int, int] | None = None, stop: bool = False):
+        """Adds the voice time since we last counted it. `stop` ends the session (they left voice)."""
+        now = time.time()
+        for key in [only] if only else list(self.voice_since):
+            started = self.voice_since.get(key)
+            if started is None:
+                continue
+            seconds = int(now - started)
+            if seconds > 0:
+                self.db.add_activity(key[0], key[1], voice_seconds=seconds)
+            if stop:
+                self.voice_since.pop(key, None)
+            else:
+                self.voice_since[key] = now
+
+    @tasks.loop(minutes=5)
+    async def voice_loop(self):
+        """Saves voice time every 5 minutes, so a restart loses at most 5 minutes of it."""
+        self.save_voice_time()
+
+    async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
+        if member.bot:
+            return
+        key = (member.guild.id, member.id)
+        afk = member.guild.afk_channel
+        in_voice = after.channel is not None and after.channel != afk
+        if in_voice and key not in self.voice_since:
+            self.voice_since[key] = time.time()               # joined voice
+        elif not in_voice and key in self.voice_since:
+            self.save_voice_time(only=key, stop=True)          # left voice (or went AFK)
 
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild:
             return
+        self.db.add_activity(message.guild.id, message.author.id, messages=1)
         spawn = self.active.get(message.channel.id)
         if spawn and message.content.strip().lower() == SPECIES[spawn.rarity.species].catch_word:
             # remove it before any await, so only the first person wins
@@ -959,6 +1103,8 @@ async def collection_cmd(interaction: discord.Interaction, user: discord.Member 
     app_commands.Choice(name="🐾 Catches (catch score)", value="catches"),
     app_commands.Choice(name="⬆️ Levels (XP)", value="levels"),
     app_commands.Choice(name="⭐ Points", value="points"),
+    app_commands.Choice(name="💬 Messages (last 7 days)", value="messages"),
+    app_commands.Choice(name="🎙️ Voice time (last 7 days)", value="voice"),
 ])
 @app_commands.guild_only()
 async def leaderboard_cmd(interaction: discord.Interaction, board: app_commands.Choice[str] | None = None):
@@ -976,6 +1122,18 @@ async def leaderboard_cmd(interaction: discord.Interaction, board: app_commands.
     elif kind == "points":
         await show_points_leaderboard(interaction, 0)
         return
+    elif kind in ("messages", "voice"):
+        column = "messages" if kind == "messages" else "voice_seconds"
+        show = (lambda n: f"**{n:,}** message{'' if n == 1 else 's'}") if kind == "messages" else (lambda n: f"**{voice_text(n)}**")
+        if kind == "voice":
+            bot.save_voice_time()  # count the people in voice right now too
+        rows = bot.db.activity_leaderboard(gid, column, 7)
+        lines = [f"{rank_prefix(i)} <@{uid}>  ·  {show(n)}" for i, (uid, n) in enumerate(rows)]
+        title = "💬 Most Active Chatters  ·  last 7 days" if kind == "messages" else "🎙️ Most Time in Voice  ·  last 7 days"
+        color = 0x1DD1A1
+        my_rank, mine = bot.db.activity_rank(gid, me, column, 7)
+        my_text = show(mine).replace("**", "")
+        empty = "No activity in the last 7 days yet." if kind == "messages" else "Nobody has been in voice in the last 7 days."
     else:
         rows = bot.db.leaderboard(gid)[:10]
         lines = [f"{rank_prefix(i)} <@{uid}>  ·  **{pts:,}** score  ·  {n} animal{'' if n == 1 else 's'}" for i, (uid, pts, n) in enumerate(rows)]
@@ -1010,10 +1168,38 @@ async def dex_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
 
 
+@bot.tree.command(name="serverstats", description="How active this server is")
+@app_commands.guild_only()
+async def serverstats_cmd(interaction: discord.Interaction):
+    gid = interaction.guild_id
+    bot.save_voice_time()
+    today, week, month = (bot.db.server_activity(gid, d) for d in (1, 7, 30))
+    embed = discord.Embed(title=f"📊 {interaction.guild.name}", color=0x1DD1A1)
+    if interaction.guild.icon:
+        embed.set_thumbnail(url=interaction.guild.icon.url)
+    for name, data in (("Today", today), ("Last 7 days", week), ("Last 30 days", month)):
+        embed.add_field(name=name, value=f"💬 **{data['messages']:,}** messages\n🎙️ **{voice_text(data['voice'])}** voice\n"
+                                         f"👥 **{data['people']}** active member{'' if data['people'] == 1 else 's'}")
+    if month["busiest"]:
+        day, count = month["busiest"]
+        embed.add_field(name="🔥 Busiest day (last 30 days)", value=f"{short_date(date.fromisoformat(day))}: **{count:,}** messages", inline=False)
+    chatters = bot.db.activity_leaderboard(gid, "messages", 7)[:3]
+    if chatters:
+        embed.add_field(name="💬 Top chatters this week",
+                        value="\n".join(f"{MEDALS[i]} <@{uid}>  ·  {n:,}" for i, (uid, n) in enumerate(chatters)), inline=True)
+    talkers = bot.db.activity_leaderboard(gid, "voice_seconds", 7)[:3]
+    if talkers:
+        embed.add_field(name="🎙️ Most in voice this week",
+                        value="\n".join(f"{MEDALS[i]} <@{uid}>  ·  {voice_text(n)}" for i, (uid, n) in enumerate(talkers)), inline=True)
+    embed.set_footer(text="Activity counts messages and voice time per day (UTC). Message text is never stored.")
+    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+
 # --------------------------------------------------------------------------- #
 # /profile and /customize
 # --------------------------------------------------------------------------- #
-async def build_profile_card(guild: discord.Guild, member: discord.Member) -> discord.File:
+async def build_profile_card(guild: discord.Guild, member: discord.Member, small: bool = False) -> discord.File:
+    """The big /profile card, or with small=True the compact /rank card."""
     gid, uid = guild.id, member.id
     prof = bot.db.profile(gid, uid)
     caught = bot.db.collection(gid, uid)
@@ -1035,11 +1221,18 @@ async def build_profile_card(guild: discord.Guild, member: discord.Member) -> di
         dex_found=sum(1 for k in caught if k in RARITY_LOOKUP), dex_total=DEX_TOTAL,
         favorite=(fav.name, fav.tier.label, fav.color) if fav else None,
     )
-    png = await asyncio.to_thread(render_profile, data)  # drawing takes a moment, don't block the bot
-    return discord.File(io.BytesIO(png), filename="profile.png")
+    messages, voice = bot.db.activity_totals(gid, uid)
+    if (gid, uid) in bot.voice_since:  # in voice right now: count the minutes not saved yet
+        voice += int(time.time() - bot.voice_since[(gid, uid)])
+    data.messages, data.voice_seconds, data.streak = messages, voice, bot.db.activity_streak(gid, uid)
+    data.daily = bot.db.activity_daily(gid, uid, 30)
+    data.days_labels = (short_date(utc_today() - timedelta(days=29)), "Today")
+    draw = render_rank if small else render_profile
+    png = await asyncio.to_thread(draw, data)  # drawing takes a moment, don't block the bot
+    return discord.File(io.BytesIO(png), filename="rank.png" if small else "profile.png")
 
 
-@bot.tree.command(name="profile", description="Show your (or someone's) profile card")
+@bot.tree.command(name="profile", description="Your (or someone's) full profile card, with activity")
 @app_commands.guild_only()
 async def profile_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
     user = user or interaction.user
@@ -1052,6 +1245,23 @@ async def profile_cmd(interaction: discord.Interaction, user: discord.Member | N
     except Exception:
         log.exception("Drawing the profile card failed")
         await interaction.followup.send("Something went wrong drawing that profile card. 😿")
+        return
+    await interaction.followup.send(file=card)
+
+
+@bot.tree.command(name="rank", description="A small card with your (or someone's) level and rank")
+@app_commands.guild_only()
+async def rank_cmd(interaction: discord.Interaction, user: discord.Member | None = None):
+    user = user or interaction.user
+    if user.bot:
+        await interaction.response.send_message("Bots don't have a rank. 🤖", ephemeral=True)
+        return
+    await interaction.response.defer()
+    try:
+        card = await build_profile_card(interaction.guild, user, small=True)
+    except Exception:
+        log.exception("Drawing the rank card failed")
+        await interaction.followup.send("Something went wrong drawing that card. 😿")
         return
     await interaction.followup.send(file=card)
 
@@ -1253,8 +1463,8 @@ async def help_cmd(interaction: discord.Interaction):
                     "Catching, chatting and getting points all give **XP** to level up.",
         color=DEFAULT_ACCENT,
     )
-    embed.add_field(name="🐾 Catching", value="`/collection` your animals\n`/dex` every animal and its chance\n`/leaderboard` top players", inline=True)
-    embed.add_field(name="🪪 Profile", value="`/profile` your card\n`/customize` bio, colour, theme, favorite\n`/levels rewards list` what levels unlock", inline=True)
+    embed.add_field(name="🐾 Catching", value="`/collection` your animals\n`/dex` every animal and its chance\n`/leaderboard` catches, levels, points, messages, voice", inline=True)
+    embed.add_field(name="🪪 Profile", value="`/profile` full card + activity\n`/rank` small card\n`/customize` bio, colour, theme, favorite\n`/levels rewards list` what levels unlock\n`/serverstats` server activity", inline=True)
     embed.add_field(name="⭐ Points", value="`/points give` thank someone\n`/points balance`\n`/points leaderboard`\n`/points history`", inline=True)
     embed.add_field(name="🛠️ Admins", value="`/setup` `/stop` `/forcespawn`\n`/points config` `/points rewards` `/points add` `/points remove`\n"
                                            "`/levels settings` `/levels rewards` `/levels set`", inline=False)

@@ -87,5 +87,7 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | `/profile` says *"Something went wrong drawing that profile card"*, and the log mentions `cannot open resource` or `Inter-` | The font files are missing from the image | Check that `assets/fonts/` is in GitHub and the Dockerfile has `COPY assets/fonts ./assets/fonts` |
 | `No module named 'PIL'` | Pillow isn't installed | It's in `requirements.txt`. Locally run `py -m pip install -r requirements.txt` again. |
 | `/customize` says a theme is 🔒 locked | Themes unlock at a level | See `/levels rewards list`. Admins can use `/levels set` for testing. |
+| Voice time stays at 0 | The bot can't see the voice channel, or people are in the AFK channel (which doesn't count) | Give the bot **View Channel** on the voice channels |
+| The 30-day chart or streak seems a day off | Days are counted in UTC | Normal: midnight UTC is 1:00 (winter) or 2:00 (summer) in the Netherlands |
 | Nobody gets XP from chatting | Chat XP is turned off, or the bot can't read messages | `/levels settings` → `chat_xp: True`. Also check Message Content Intent. |
 | `PyNaCl is not installed` / `davey is not installed` warnings | Voice libraries aren't installed | Harmless. Ignore them, since the bot doesn't use voice. |
