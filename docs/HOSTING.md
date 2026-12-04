@@ -65,10 +65,11 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 |---|---|---|
 | `Python was not found` (Windows) | The Microsoft Store placeholder is used instead of real Python | Use `py` instead of `python`, or turn off the aliases in Settings → Apps → Advanced app settings → App execution aliases |
 | `No module named 'audioop'` | discord.py is too old for the Python version | Use `discord.py>=2.5` (we pin 2.7.1) |
-| `PrivilegedIntentsRequired` | Message Content Intent is off | Developer Portal → Bot → turn on Message Content Intent → Save |
+| `PrivilegedIntentsRequired` (the log repeats *"session has been invalidated"* and the bot keeps restarting) | Message Content Intent is off **for this bot**. Every bot application has its own switch: turning it on for Leashbot doesn't count for Leashbot Beta. | Developer Portal → pick the right bot (check the name top left) → Bot → turn on Message Content Intent → **Save Changes**. Railway keeps restarting the bot, so it comes online by itself, no redeploy needed. |
 | `Improper token has been passed` / `401 Unauthorized` | The token is wrong or was reset | Reset Token, then paste the new one in Railway Variables **and** your local `.env` |
 | `DISCORD_TOKEN is missing` | The variable isn't set | Add `DISCORD_TOKEN` in Railway Variables / `.env` |
 | Railway: *"The Dockerfile failed validation"* | Railway doesn't allow `VOLUME` in a Dockerfile | Don't use `VOLUME`; use a Railway Volume at `/data` |
+| Beta log says `Synced global commands` instead of `Synced commands to dev guild` | `DEV_GUILD_ID` isn't set in the beta environment | Add `DEV_GUILD_ID` (the test server's ID) to the beta service's Variables and apply |
 | Slash commands don't show up | Global commands take time to appear the first time | Wait a few minutes / press Ctrl+R in Discord, or set `DEV_GUILD_ID` |
 | Collections reset after an update | No Railway Volume is attached | Add a Volume at `/data` |
 | Railway stops deploying after the GitHub repo was renamed | Railway lost track of the repo | Railway → service → Settings → Source: reconnect it to `the1er/leashbot` |
