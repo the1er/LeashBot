@@ -558,3 +558,309 @@ def render_collection(title: str, subtitle: str, groups: list[tuple[str, str, li
                 x += cw + gap
         y += heading_h + ch + row_gap
     return finish_plain(img, radius=24)
+
+
+# =========================================================================== #
+# Points images: balance card, podium leaderboard, give card, history timeline
+# =========================================================================== #
+GOLD, SILVER, BRONZE = "#FFC83D", "#C9D1DC", "#E0915A"
+PLACE_COLORS = [GOLD, SILVER, BRONZE]
+DARK_THEME = Theme("points", "Points", 0, "#1b1c2e", "#2c2245", "stars")
+
+
+@dataclass
+class PointsCardData:
+    display_name: str
+    username: str
+    avatar: bytes | None
+    accent: int
+    theme: str
+    balance: int
+    points_name: str
+    rank: int | None
+    received_week: int
+    given_week: int
+    all_time: int
+    spent: int
+    daily: list[int]                       # points received per day, last 30 days, oldest first
+    days_labels: tuple[str, str]
+    next_reward: tuple[str, int] | None    # (role name, points needed in total)
+    badges: list[tuple[int, int]]          # (season number, place 1-3)
+    bonus: int = 1                         # active bonus multiplier
+
+
+@dataclass
+class Person:
+    name: str
+    avatar: bytes | None
+    value: str = ""
+
+
+def coin(d: ImageDraw.ImageDraw, x: float, y: float, size: float):
+    """A gold coin with a star, standing in for the points emoji (the font can't draw emoji)."""
+    d.ellipse(p(x, y, x + size, y + size), fill=rgb("#E5A50A") + (255,))
+    inset = size * 0.09
+    d.ellipse(p(x + inset, y + inset, x + size - inset, y + size - inset), fill=rgb(GOLD) + (255,))
+    cx, cy, r_out, r_in = x + size / 2, y + size / 2, size * 0.30, size * 0.13
+    star = []
+    for i in range(10):
+        r = r_out if i % 2 == 0 else r_in
+        a = -math.pi / 2 + i * math.pi / 5
+        star.append(((cx + r * math.cos(a)) * S, (cy + r * math.sin(a)) * S))
+    d.polygon(star, fill=rgb("#FFF3C4") + (255,))
+
+
+def pill(d: ImageDraw.ImageDraw, x: float, y: float, text: str, color, size: int = 14, align: str = "left") -> float:
+    """A rounded label; returns its width. align="right" means x is the right edge."""
+    f = font("ExtraBold", size)
+    w = d.textlength(text, font=f) / S + size * 1.4
+    h = size * 2
+    if align == "right":
+        x -= w
+    d.rounded_rectangle(p(x, y, x + w, y + h), radius=h / 2 * S, fill=rgb(color) + (255,))
+    d.text(p(x + w / 2, y + h / 2), text, font=f, fill=(25, 22, 35, 255), anchor="mm")
+    return w
+
+
+def place_text(place: int) -> str:
+    return {1: "1ST", 2: "2ND", 3: "3RD"}.get(place, f"{place}TH")
+
+
+def render_points_card(data: PointsCardData) -> bytes:
+    height = 400
+    theme = THEME_LOOKUP.get(data.theme, THEME_LOOKUP[DEFAULT_THEME])
+    accent = rgb(data.accent)
+    img = gradient(theme, height)
+    draw_pattern(img, theme, height)
+    ui = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(ui)
+    right = 964
+
+    # avatar with accent ring
+    d.ellipse(p(32, 32, 198, 198), fill=accent + (255,))
+    d.ellipse(p(38, 38, 192, 192), fill=(20, 20, 30, 255))
+    x0 = 232
+
+    # rank, top right
+    rank_w = 0
+    if data.rank:
+        f_rank = font("ExtraBold", 44)
+        d.text(p(right, 30), "RANK", font=font("Bold", 14), fill=FAINT, anchor="ra")
+        d.text(p(right, 48), f"#{data.rank}", font=f_rank, fill=WHITE, anchor="ra")
+        rank_w = d.textlength(f"#{data.rank}", font=f_rank) / S + 30
+    name = clean_text(data.display_name) or clean_text(data.username) or "Player"
+    d.text(p(x0, 36), fit(d, name, font("ExtraBold", 34), right - x0 - rank_w), font=font("ExtraBold", 34), fill=WHITE)
+    d.text(p(x0, 82), fit(d, f"@{clean_text(data.username)}", font("Medium", 17), right - x0 - rank_w),
+           font=font("Medium", 17), fill=SOFT)
+
+    # balance: coin + big number + name
+    coin(d, x0, 118, 52)
+    f_bal = font("ExtraBold", 50)
+    bal = f"{data.balance:,}"
+    d.text(p(x0 + 66, 144), bal, font=f_bal, fill=WHITE, anchor="lm")
+    bal_w = d.textlength(bal, font=f_bal) / S
+    d.text(p(x0 + 66 + bal_w + 12, 152), clean_text(data.points_name).upper(), font=font("Bold", 18), fill=SOFT, anchor="lm")
+
+    # badges and bonus, right side of the balance row
+    bx = right
+    if data.bonus > 1:
+        bx -= pill(d, bx, 130, f"{data.bonus}x BONUS", "#FF9F43", 14, "right") + 8
+    for season, place in sorted(data.badges, reverse=True)[:4]:
+        bx -= pill(d, bx, 130, f"S{season} {place_text(place)}", PLACE_COLORS[place - 1], 14, "right") + 8
+
+    # next reward + bar
+    if data.next_reward:
+        role, need = data.next_reward
+        left = max(0, need - data.balance)
+        d.text(p(x0, 196), fit(d, f"Next reward: {clean_text(role) or 'a role'} at {need:,}", font("Medium", 16), 480),
+               font=font("Medium", 16), fill=SOFT)
+        d.text(p(right, 196), f"{left:,} to go", font=font("Medium", 16), fill=SOFT, anchor="ra")
+        frac = max(0.0, min(1.0, data.balance / max(1, need)))
+    else:
+        d.text(p(x0, 196), f"All time earned: {data.all_time:,}" + (f"  ·  spent in the shop: {data.spent:,}" if data.spent else ""),
+               font=font("Medium", 16), fill=SOFT)
+        frac = 1.0 if data.balance else 0.0
+    d.rounded_rectangle(p(x0, 222, right, 242), radius=10 * S, fill=(0, 0, 0, 90))
+    if frac > 0:
+        d.rounded_rectangle(p(x0, 222, x0 + max(20, (right - x0) * frac), 242), radius=10 * S, fill=accent + (255,))
+
+    # bottom: three numbers and a 30-day chart
+    top, bottom = 266, 376
+    stats = [("RECEIVED  ·  7 DAYS", short_number(data.received_week)), ("GIVEN  ·  7 DAYS", short_number(data.given_week)),
+             ("ALL TIME", short_number(data.all_time))]
+    bw = 172
+    for i, (label, value) in enumerate(stats):
+        x = 24 + i * (bw + 14)
+        panel(d, (x, top, x + bw, bottom), radius=18, alpha=55)
+        d.text(p(x + bw / 2, top + 30), label, font=font("Bold", 12), fill=FAINT, anchor="mm")
+        d.text(p(x + bw / 2, top + 70), value, font=font("ExtraBold", 32), fill=WHITE, anchor="mm")
+    cx0 = 24 + 3 * (bw + 14)
+    panel(d, (cx0, top, 976, bottom), radius=18, alpha=55)
+    d.text(p(cx0 + 18, top + 14), "RECEIVED PER DAY", font=font("Bold", 12), fill=FAINT)
+    daily = data.daily or [0] * 30
+    peak = max(daily) or 1
+    c_left, c_right, c_top, c_bottom = cx0 + 18, 958, top + 38, bottom - 30
+    slot = (c_right - c_left) / len(daily)
+    bar_w = slot * 0.66
+    for i, v in enumerate(daily):
+        bx_ = c_left + i * slot + (slot - bar_w) / 2
+        if v:
+            h = max(4, (c_bottom - c_top) * v / peak)
+            d.rounded_rectangle(p(bx_, c_bottom - h, bx_ + bar_w, c_bottom), radius=min(4, bar_w / 2) * S,
+                                fill=accent + (255 if i == len(daily) - 1 else 200,))
+        else:
+            d.rounded_rectangle(p(bx_, c_bottom - 3, bx_ + bar_w, c_bottom), radius=1.5 * S, fill=(255, 255, 255, 40))
+    d.text(p(c_left, c_bottom + 6), data.days_labels[0], font=font("Medium", 12), fill=FAINT)
+    d.text(p(c_right, c_bottom + 6), data.days_labels[1], font=font("Medium", 12), fill=FAINT, anchor="ra")
+
+    img.alpha_composite(ui)
+    img.alpha_composite(circle_avatar(data.avatar, 150, data.accent), p(40, 40))
+    return finish(img)
+
+
+def crown(d: ImageDraw.ImageDraw, cx: float, y: float, w: float):
+    h = w * 0.62
+    pts = [(cx - w / 2, y + h), (cx - w / 2, y + h * 0.25), (cx - w / 4, y + h * 0.6), (cx, y),
+           (cx + w / 4, y + h * 0.6), (cx + w / 2, y + h * 0.25), (cx + w / 2, y + h)]
+    d.polygon([(a * S, b * S) for a, b in pts], fill=rgb(GOLD) + (255,))
+    for px in (cx - w / 2, cx, cx + w / 2):
+        py = y + (h * 0.25 if px != cx else 0)
+        d.ellipse(p(px - 4, py - 4, px + 4, py + 4), fill=rgb("#FFF3C4") + (255,))
+
+
+def render_podium(title: str, subtitle: str, people: list[Person], me: str | None, accent: int = 0xFFC107) -> bytes:
+    """Top 3 on a podium, places 4-10 in a list below, and your own place at the bottom."""
+    width = 1000
+    rows = people[3:10]
+    podium_base = 480
+    height = podium_base + 20 + len(rows) * 62 + (64 if me else 0) + 24
+    img = gradient(DARK_THEME, height).resize(p(width, height))
+    draw_pattern(img, DARK_THEME, height)
+    ui = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(ui)
+    d.text(p(40, 32), fit(d, clean_text(title), font("ExtraBold", 36), 900), font=font("ExtraBold", 36), fill=WHITE)
+    d.text(p(40, 82), fit(d, clean_text(subtitle), font("Medium", 18), 900), font=font("Medium", 18), fill=SOFT)
+
+    # podium: 2nd left, 1st middle, 3rd right
+    spots = [(0, 500, 300, 124), (1, 230, 340, 104), (2, 770, 370, 104)]  # (index, centre x, block top, avatar size)
+    avatars = []
+    for idx, cx, block_top, av in spots:
+        color = rgb(PLACE_COLORS[idx])
+        person = people[idx] if idx < len(people) else None
+        bw = 220
+        d.rounded_rectangle(p(cx - bw / 2, block_top, cx + bw / 2, podium_base), radius=16 * S,
+                            fill=color + ((255,) if person else (60,)))
+        d.text(p(cx, block_top + 44), str(idx + 1), font=font("ExtraBold", 52), fill=(25, 22, 35, 200 if person else 90), anchor="mm")
+        if not person:
+            continue
+        d.text(p(cx, block_top - 48), fit(d, clean_text(person.name) or "Someone", font("Bold", 20), bw),
+               font=font("Bold", 20), fill=WHITE, anchor="mm")
+        d.text(p(cx, block_top - 22), person.value, font=font("ExtraBold", 18), fill=color + (255,), anchor="mm")
+        av_top = block_top - 66 - av
+        d.ellipse(p(cx - av / 2 - 5, av_top - 5, cx + av / 2 + 5, av_top + av + 5), fill=color + (255,))
+        avatars.append((person.avatar, av, cx - av / 2, av_top))
+        if idx == 0:
+            crown(d, cx, av_top - 44, 56)
+
+    # places 4-10
+    y = podium_base + 20
+    for i, person in enumerate(rows, start=4):
+        panel(d, (24, y, width - 24, y + 52), radius=14, alpha=70)
+        d.text(p(64, y + 26), f"#{i}", font=font("ExtraBold", 20), fill=SOFT, anchor="mm")
+        avatars.append((person.avatar, 36, 98, y + 8))
+        d.text(p(148, y + 26), fit(d, clean_text(person.name) or "Someone", font("Bold", 19), 560),
+               font=font("Bold", 19), fill=WHITE, anchor="lm")
+        d.text(p(width - 48, y + 26), person.value, font=font("ExtraBold", 19), fill=rgb(accent) + (255,), anchor="rm")
+        y += 62
+    if me:
+        y += 2
+        d.rounded_rectangle(p(24, y, width - 24, y + 52), radius=14 * S, outline=rgb(accent) + (255,), width=2 * S,
+                            fill=(0, 0, 0, 70))
+        d.text(p(width / 2, y + 26), fit(d, clean_text(me), font("Bold", 19), 900), font=font("Bold", 19), fill=WHITE, anchor="mm")
+
+    img.alpha_composite(ui)
+    for data, size, x, y_ in avatars:
+        img.alpha_composite(circle_avatar(data, size, accent), p(int(x), int(y_)))
+    return finish(img)
+
+
+def render_give(giver: Person, receiver: Person, amount: int, points_name: str, bonus: int = 1, special: bool = False) -> bytes:
+    """A compact card: giver -> +N -> receiver. Big gifts and bonus gifts get a gold frame."""
+    width, height = 640, 190
+    img = gradient(DARK_THEME, height).resize(p(width, height))
+    draw_pattern(img, DARK_THEME, height)
+    ui = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(ui)
+    av = 96
+    spots = [(giver, 40), (receiver, width - 40 - av)]
+    for person, x in spots:
+        d.ellipse(p(x - 4, 26, x + av + 4, 26 + av + 8), fill=(255, 255, 255, 40))
+        d.text(p(x + av / 2, 150), fit(d, clean_text(person.name) or "Someone", font("Bold", 17), 170),
+               font=font("Bold", 17), fill=WHITE, anchor="mm")
+    # arrow
+    ax0, ax1, ay = 170, width - 170, 118
+    d.line(p(ax0, ay, ax1 - 10, ay), fill=(255, 255, 255, 110), width=3 * S)
+    d.polygon([p(ax1, ay), p(ax1 - 14, ay - 9), p(ax1 - 14, ay + 9)], fill=(255, 255, 255, 140))
+    total = amount * bonus
+    coin(d, width / 2 - 82, 44, 40)
+    d.text(p(width / 2 - 34, 64), f"+{total:,}", font=font("ExtraBold", 44), fill=rgb(GOLD) + (255,), anchor="lm")
+    label = clean_text(points_name).upper() + (f"  ·  {bonus}x BONUS" if bonus > 1 else "")
+    d.text(p(width / 2, 146), label, font=font("Bold", 13), fill=SOFT, anchor="mm")
+    if special:
+        d.rounded_rectangle(p(3, 3, width - 3, height - 3), radius=26 * S, outline=rgb(GOLD) + (255,), width=5 * S)
+        rnd = random.Random(total)
+        for _ in range(10):
+            x, y = rnd.randint(190, width - 190), rnd.randint(14, 176)
+            r = rnd.choice([2, 3, 4])
+            d.ellipse(p(x - r, y - r, x + r, y + r), fill=rgb(GOLD) + (rnd.randint(120, 230),))
+    img.alpha_composite(ui)
+    for person, x in spots:
+        img.alpha_composite(circle_avatar(person.avatar, av, 0xFFC107), p(x, 30))
+    return finish(img)
+
+
+@dataclass
+class HistoryRow:
+    kind: str              # in, out, admin, bonus, shop
+    other: Person          # the other person (or yourself for shop)
+    amount: int
+    text: str              # e.g. "from Bob"
+    reason: str
+    when: str              # e.g. "2h ago"
+
+
+HISTORY_COLORS = {"in": "#3ED06E", "out": "#FF6B6B", "admin": "#4AA3FF", "bonus": "#FF9F43", "shop": "#B16BFF",
+                  "season": "#C9D1DC"}
+
+
+def render_history(title: str, subtitle: str, rows: list[HistoryRow], accent: int) -> bytes:
+    width, row_h = 900, 78
+    height = 118 + len(rows) * row_h + 20
+    img = gradient(DARK_THEME, height).resize(p(width, height))
+    ui = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(ui)
+    d.text(p(36, 30), fit(d, clean_text(title), font("ExtraBold", 30), 820), font=font("ExtraBold", 30), fill=WHITE)
+    d.text(p(36, 74), clean_text(subtitle), font=font("Medium", 17), fill=SOFT)
+    line_x = 56
+    top = 118
+    if rows:
+        d.line(p(line_x, top + row_h / 2, line_x, top + (len(rows) - 0.5) * row_h), fill=(255, 255, 255, 50), width=3 * S)
+    avatars = []
+    for i, r in enumerate(rows):
+        y = top + i * row_h
+        color = rgb(HISTORY_COLORS.get(r.kind, "#8B8F9A"))
+        d.ellipse(p(line_x - 9, y + row_h / 2 - 9, line_x + 9, y + row_h / 2 + 9), fill=color + (255,))
+        panel(d, (84, y + 6, width - 24, y + row_h - 6), radius=14, alpha=60)
+        avatars.append((r.other.avatar, 44, 100, y + row_h / 2 - 22))
+        amount = f"{r.amount:+,}"
+        d.text(p(160, y + (24 if r.reason else row_h / 2)), fit(d, clean_text(r.text), font("Bold", 19), 520),
+               font=font("Bold", 19), fill=WHITE, anchor="lm")
+        if r.reason:
+            d.text(p(160, y + 50), fit(d, clean_text(r.reason) or "…", font("Medium", 15), 560),
+                   font=font("Medium", 15), fill=SOFT, anchor="lm")
+        d.text(p(width - 44, y + row_h / 2), r.when, font=font("Medium", 15), fill=FAINT, anchor="rm")
+        d.text(p(width - 44 - 110, y + row_h / 2), amount, font=font("ExtraBold", 22), fill=color + (255,), anchor="rm")
+    img.alpha_composite(ui)
+    for data, size, x, y in avatars:
+        img.alpha_composite(circle_avatar(data, size, accent), p(int(x), int(y)))
+    return finish(img)

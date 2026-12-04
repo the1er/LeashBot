@@ -38,18 +38,35 @@ Everyone earns XP in the server by chatting, catching animals and receiving poin
 | `/levels set` | Sets someone's level (admins only) |
 
 ### Points
-Members can also give each other points for anything: helping out, winning a game, a good meme. Each server chooses what the points are called.
+Members can also give each other points for anything: helping out, winning a game, a good meme. Each server chooses what the points are called, and can spend them in a shop.
+
+![Example points card](docs/points-example.png)
+
+![Example points leaderboard](docs/podium-example.png)
 
 | Command | What it does |
 |---|---|
 | `/points give @user [amount] [reason]` | Gives someone points (or react to their message with ⭐) |
-| `/points balance [user]` | Shows how many points someone has |
-| `/points leaderboard [period]` | Top 10, all time or the last 7 / 30 days |
-| `/points history [user]` | The last 10 points given or received |
+| `/points balance [user]` | The points card: balance, rank, badges, next reward, last 30 days |
+| `/points leaderboard [period]` | A podium with the top 3 and places 4–10: this season, or the last 7 / 30 days |
+| `/points history [user]` | A timeline of the last 10 changes |
+| `/shop` | Spend points on roles and rewards |
+| `/points season info` | The current season and past winners |
 | `/points rewards list` | Roles you get automatically at a number of points |
-| `/points add` / `/points remove` | Adjusts someone's points (admins only) |
-| `/points config show` / `set` | Name, emoji, daily limit, cooldown, who can give, reactions (admins only) |
-| `/points rewards add` / `remove` | Sets up reward roles (admins only) |
+
+**Admins and Points Managers** (a role admins choose):
+
+| Command | What it does |
+|---|---|
+| `/points add` / `/points remove` | Adjusts someone's points |
+| `/shop-manage add` / `remove` / `purchases` | Fills the shop and shows what people bought |
+| `/points bonus start` / `stop` | A 2x or 3x points event for a few hours |
+| `/points season end` | Saves the top 3 (they get a badge) and resets everyone to 0 |
+| `/points recap` | Posts the weekly recap right now |
+
+**Admins only:** `/points config show` / `set` (name, emoji, limits, who can give, reactions, manager role, log channel, weekly recap, monthly seasons) and `/points rewards add` / `remove`.
+
+**Bot owner only:** `/owner stats`, `/owner servers`, `/owner reset`, `/owner sync`.
 
 ### Animals
 | Tier | Chance | Animals |

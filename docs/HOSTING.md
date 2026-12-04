@@ -92,6 +92,14 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | The buttons under `/profile` stopped working or disappeared | They stop after 10 minutes, or the bot restarted | Run `/profile` again |
 | *"This isn't your menu"* when pressing a `/profile` button | Only the person who ran the command can use its buttons | Run your own `/profile` |
 | *"This interaction failed"* on a menu or button | The bot was restarting, or took too long | Try again; if it keeps happening, check the Railway log for an error |
+| `/owner` says *"Only the bot's owner can use this"* | You're not the owner of the bot application in the Developer Portal | Add your Discord user ID to the `OWNER_IDS` variable in Railway (Discord: Settings → Advanced → Developer Mode, then right-click yourself → Copy User ID) |
+| `/owner` doesn't show up at all | It's hidden from people without Administrator in that server | Use it in a server where you're an admin |
+| The weekly recap never comes | No recap channel set, it isn't Monday (UTC) yet, or the bot can't post there | `/points config set recap_channel: #channel`, and check the bot may **Send Messages**, **Embed Links** and **Attach Files** there. `/points recap` posts one right away to test. |
+| Nothing appears in the log channel | No log channel set, or the bot can't post there | `/points config set log_channel: #channel`, and check the channel permissions |
+| Buying a role in `/shop` says *"I can't give that role right now"* | The bot lost Manage Roles, or the role is above the bot's role | Server Settings → Roles: drag the bot's role above it. Nobody loses points: nothing is bought. |
+| `/shop-manage add` says something *"isn't an emoji"* | The emoji option only takes a real emoji | Use one like 💎, or a server emoji, or leave it empty |
+| The bonus event is still shown after it ended | The bot checks every 10 minutes | Wait a few minutes, or use `/points bonus stop` |
+| Points pictures say *"The application did not respond"* | Drawing took too long, often right after a restart | Try again; if it keeps happening, check the Railway log |
 | `/customize` says a theme is 🔒 locked | Themes unlock at a level | See `/levels rewards list`. Admins can use `/levels set` for testing. |
 | Voice time stays at 0 | The bot can't see the voice channel, or people are in the AFK channel (which doesn't count) | Give the bot **View Channel** on the voice channels |
 | The 30-day chart or streak seems a day off | Days are counted in UTC | Normal: midnight UTC is 1:00 (winter) or 2:00 (summer) in the Netherlands |

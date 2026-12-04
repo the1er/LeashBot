@@ -26,7 +26,7 @@ The **token is never on GitHub**. It lives in Railway's *Variables* and in your 
 | File | Purpose |
 |---|---|
 | `bot.py` | The whole bot (see below) |
-| `cards.py` | Draws all the images: the profile and rank cards, the sprite on spawns, `/collection` and `/dex`. Also lists the profile **themes** (see *Profiles* below) |
+| `cards.py` | Draws all the images: the profile and rank cards, the sprite on spawns, `/collection`, `/dex`, and the points card, podium, give card and history timeline. Also lists the profile **themes** (see *Profiles* below) |
 | `assets/fonts/` | The Inter font used on the images, with its free license (`OFL.txt`) |
 | `assets/sprites/` | One 24×24 pixel-art PNG per animal. The bot enlarges them without blurring. |
 | `requirements.txt` | Python libraries to install: `discord.py`, `python-dotenv`, `pillow` (for drawing images) |
@@ -52,6 +52,7 @@ The file is split into sections, top to bottom:
    | `MIN_SPAWN_SECONDS` / `MAX_SPAWN_SECONDS` | 120 / 600 | Random wait between spawns |
    | `CATCH_WORD` | `woof` | What players type to catch a **dog** |
    | `CAT_CATCH_WORD` | `meow` | What players type to catch a **cat** |
+   | `OWNER_IDS` | empty | Extra bot owners (user IDs, comma-separated) for `/owner`. The app's owner always counts. |
    | `DB_PATH` | `dogbot.db` (`/data/dogbot.db` in Docker) | Where the database file lives. It's still called `dogbot.db` on purpose: a new file name would mean an empty database. |
 
 2. **Tiers and animals.** There are **22 animals** (dogs and cats) in **7 rarity tiers**. Each animal has its own 24×24 pixel-art sprite in `assets/sprites/`.
@@ -87,7 +88,7 @@ The file is split into sections, top to bottom:
    - `catches` stores how many of each species + rarity every player caught, per server
    - Older databases (from before species existed) are upgraded automatically on startup: the bot adds the `species` column and marks every existing catch as a dog. Nobody loses anything.
    - `player_stats` stores each player's fastest catch time
-   - The **points system** has four tables of its own (see *The points system* below): `points_config`, `points_balances`, `points_log` and `points_reward_roles`. They're created automatically when the bot starts.
+   - The **points system** has its own tables (see *The points system* below): `points_config`, `points_balances`, `points_log`, `points_reward_roles`, `shop_items`, `shop_purchases` and `points_seasons`. They're created automatically when the bot starts.
    - `activity` counts messages and voice seconds per person per day (see *Activity* below).
    - **Levels and profiles** have four more: `levels` (each player's total XP per server), `level_config` (per-server level settings), `level_reward_roles` and `profiles` (bio, colour, theme, favorite animal). Also created automatically.
 
@@ -115,14 +116,17 @@ The file is split into sections, top to bottom:
    | `/serverstats` | Everyone | Server activity: today, 7 and 30 days |
    | `/customize` | Everyone | Opens the customize menus directly |
    | `/help` | Everyone | Every command |
-   | `/points ...` | Everyone / admins | The points system, see below |
+   | `/points ...` | Everyone / managers / admins | The points system, see below |
+   | `/shop` | Everyone | Spend points |
+   | `/shop-manage ...` | Managers / admins | Fill the shop |
+   | `/owner ...` | Bot owner | Status and tools, see below |
    | `/levels ...` | Everyone / admins | Level settings and rewards, see *Levels* below |
 
 ## The points system
 
-Next to catching animals, members can give each other **points** for anything: helping out, winning a game night, a good meme. These points are **separate** from the points you get for catches (those only count on `/leaderboard`).
+Next to catching animals, members can give each other **points** for anything: helping out, winning a game night, a good meme. These points are **separate** from the catch score (which only counts on `/leaderboard`). Each server picks its own name and emoji, like ⭐ karma or 🪙 coins.
 
-**Giving points:** `/points give @user [amount] [reason]`, or react to someone's message with the points emoji (⭐ by default) to give them 1 point. Reactions don't post anything, and reactions that break a rule are silently ignored.
+**Giving points:** `/points give @user [amount] [reason]`, or react to someone's message with the points emoji (⭐ by default) to give them 1 point. `/points give` posts a small picture (giver → +amount → receiver) with the reason underneath; gifts of 5 or more, and gifts during a bonus event, get a gold frame. Reactions don't post anything, and reactions that break a rule are silently ignored.
 
 **Rules** (checked in `check_give` in `bot.py`):
 - You can't give to yourself or to bots
@@ -131,7 +135,30 @@ Next to catching animals, members can give each other **points** for anything: h
 - If a **giver role** is set, only that role and admins can give
 - Balances never go below 0
 
-**Settings per server** (`/points config set`, admins only; fill in only what you want to change, and see them with `/points config show`):
+### The pictures
+All drawn by `cards.py`, in the same style as the profile cards:
+
+| Command | Shows |
+|---|---|
+| `/points balance [user]` | The **points card**: balance, rank, season badges, progress to the next reward role, received and given in the last 7 days, all-time total, and a 30-day chart. It uses the person's profile colour and theme. |
+| `/points leaderboard [period]` | A **podium** with the top 3 (gold, silver, bronze, a crown for #1), places 4–10 underneath, and your own place at the bottom if you're not in the top 10. Also on `/leaderboard` → Points. |
+| `/points history [user]` | A **timeline** of the last 10 changes, colour-coded: green received, red given, blue added/removed by an admin, orange bonus, purple bought in the shop. |
+
+### Who can do what
+
+| Who | Can |
+|---|---|
+| Everyone | Give, see cards, leaderboards and history, use `/shop`, `/points season info`, `/points rewards list` |
+| **Points Managers** (a role an admin picks with `/points config set manager_role:`) | `/points add`, `/points remove`, `/shop-manage`, `/points bonus start/stop`, `/points season end`, `/points recap` |
+| **Admins** (Manage Server) | Everything Points Managers can, plus `/points config set` and `/points rewards add/remove` |
+| **The bot owner** | Everything, in every server, plus `/owner` (see below) |
+
+Discord can only hide a whole command like `/points` from non-admins, not single subcommands. So these subcommands check the permissions themselves and reply "Only admins … can do that" to everyone else (`require_admin`, `require_manager`, `require_owner` in `bot.py`).
+
+**The log channel:** with `/points config set log_channel: #channel`, every admin action is posted there: points added or removed (with the reason), setting changes, reward roles, shop items added or removed, purchases, bonus events, seasons and owner resets. Good for keeping track of who did what.
+
+### Settings per server
+`/points config set`, admins only. Fill in only what you want to change, and see everything with `/points config show`.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -141,19 +168,59 @@ Next to catching animals, members can give each other **points** for anything: h
 | `cooldown_minutes` | 60 | Wait before giving to the same person again |
 | `giver_role` | none | Only this role (and admins) can give. `everyone_can_give: True` removes it again. |
 | `reactions` | on | Whether reacting gives points |
+| `manager_role` | none | The Points Manager role |
+| `log_channel` | none | Where admin actions are posted |
+| `recap_channel` | none | Where the weekly recap and season results are posted |
+| `monthly_seasons` | off | End the season automatically on the 1st of every month |
+| `turn_off` | | Removes the manager role, log channel, recap channel or giver role |
 
-**Reward roles:** `/points rewards add @role 100` makes the bot give that role to anyone who reaches 100 points. The bot never takes a reward role away by itself, so a role an admin gave by hand stays. For this to work, the bot needs **Manage Roles**, and its own role must be **above** the reward role in Server Settings → Roles.
+**Reward roles:** `/points rewards add @role 100` makes the bot give that role to anyone who reaches 100 points. The bot never takes a reward role away by itself, so a role an admin gave by hand stays. For this to work, the bot needs **Manage Roles**, and its own role must be **above** the reward role in Server Settings → Roles. `/points rewards list` shows ✅ for the ones you've reached.
 
-**Admin commands:** `/points add` and `/points remove` change anyone's points. They don't count toward limits, and show up in `/points history` marked *(admin)*.
+### The shop
+Members spend points with **`/shop`**. It opens a private menu: pick an item, see the price and your balance, then press **Buy**. The purchase is announced in the channel and posted in the log channel.
 
-**The tables:**
-- `points_config`: one row per server with its settings. Empty columns mean "use the default" (`PointsConfig` in `bot.py`).
-- `points_balances`: everyone's current points
-- `points_log`: every change (who, to whom, how much, give / react / admin, reason, when). History, daily limits, cooldowns and the 7- and 30-day leaderboards all come from this table.
+Admins and Points Managers fill the shop:
+- `/shop-manage add name price [description] [emoji] [role] [stock]`
+  - With a **role**, buying gives that role automatically (the bot needs Manage Roles, like reward roles). You can't buy a role you already have.
+  - Without a role, it's a "custom" item, like *Pick the next movie night*. Staff hand it out themselves; `/shop-manage purchases` lists the last 15 purchases.
+  - **stock** limits how many can be bought (empty = unlimited). Sold-out items stay visible.
+- `/shop-manage remove item` takes an item out (old purchases are kept)
+
+Spending lowers your balance, so it also lowers your place on the season leaderboard. The all-time total on your points card doesn't change.
+
+### Bonus events
+`/points bonus start multiplier:2x hours:24` makes every point given count 2 (or 3) times, until the time runs out or someone runs `/points bonus stop`. The bot announces it, the points card shows a *2x BONUS* label, and give messages show 🔥. The extra points are saved as a separate *bonus* entry, so they don't use up the giver's daily limit.
+
+### Seasons
+A season is a round of the points game. `/points season end` (with a confirm button):
+1. saves the **top 3** of the season,
+2. sets **everyone's balance back to 0**,
+3. starts the next season, and posts the winners on a podium (in the channel, and the recap channel if set).
+
+Winners get a **badge** on their points card, like *S1 1ST*. All-time totals, history and reward roles stay. `/points season info` shows the current season and past winners. With `monthly_seasons: True`, the bot ends the season by itself on the 1st of every month (UTC).
+
+### Weekly recap
+With a `recap_channel`, the bot posts a recap every **Monday** (UTC): the week's top receivers on a podium, how many points were given and by how many people, the most generous givers, and a highlight (the biggest gift with a reason). `/points recap` posts one right away, which is handy for testing.
+
+A background job (`points_loop` in `bot.py`, every 10 minutes) posts the recap, ends bonus events and ends monthly seasons.
+
+### Bot owner commands
+The **bot owner** is whoever owns the bot application in the Discord Developer Portal (or its team members), plus anyone listed in the `OWNER_IDS` variable. `/owner` is hidden from non-admins, and only the owner can use it:
+
+| Command | What it does |
+|---|---|
+| `/owner stats` | Servers, members, uptime, ping, database size, version (the GitHub commit Railway deployed) and all-time totals |
+| `/owner servers` | Every server the bot is in |
+| `/owner reset @user what` | Wipes someone's points, levels, catches or everything **in this server** (with a confirm button) |
+| `/owner sync` | Sends the slash commands to Discord again |
+
+### The tables
+- `points_config`: one row per server with its settings. Empty columns mean "use the default" (`PointsConfig` in `bot.py`). Older databases get the new columns added automatically on startup (`_add_columns`).
+- `points_balances`: everyone's current points (this season)
+- `points_log`: every change (who, to whom, how much, the kind, reason, when). Kinds: `give`, `react`, `admin`, `bonus` and `shop`. History, daily limits, cooldowns, the 7- and 30-day leaderboards, the recap and all-time totals come from this table.
 - `points_reward_roles`: which role is given at how many points
-
-**Why "admins only" is checked in the code:** Discord can only hide a whole command like `/points` from non-admins, not single subcommands. So the admin subcommands check the *Manage Server* permission themselves and reply "Only admins can do that" to everyone else.
-
+- `shop_items` and `shop_purchases`: the shop and what people bought
+- `points_seasons`: the top 3 of every finished season (the badges)
 
 ## Levels
 
