@@ -36,4 +36,7 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | Collections reset after an update | No Railway Volume is attached | Add a Volume at `/data` |
 | Railway stops deploying after the GitHub repo was renamed | Railway lost track of the repo | Railway → service → Settings → Source: reconnect it to `the1er/leashbot` |
 | `/kennel` or `/dogdex` still show up, or say *"Unknown command"* | Discord remembers the old command names for a while | Use `/collection` and `/dex`. Press Ctrl+R in Discord; the old ones disappear by themselves. |
+| `/points rewards add` says *"I can't hand out …"*, or the log says `Missing Manage Roles` | The bot may not give that role | Server Settings → Roles: give the bot's role **Manage Roles** and drag it **above** the reward roles. (Or re-invite it with permissions `268520448`.) |
+| Reacting with ⭐ doesn't give a point | Reactions are off, a different emoji is set, or a rule blocks it (own message, daily limit, cooldown) | Check `/points config show`. Rule-breaking reactions are ignored without a message; `/points give` tells you why. |
+| `/points` doesn't show up, or shows old options | Discord hasn't refreshed the commands yet | Press Ctrl+R in Discord, wait a few minutes, or set `DEV_GUILD_ID` |
 | `PyNaCl is not installed` / `davey is not installed` warnings | Voice libraries aren't installed | Harmless. Ignore them, since the bot doesn't use voice. |

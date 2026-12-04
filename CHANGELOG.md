@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-04: points system
+**Bot**
+- New `/points` commands: a general points system where members give each other points for anything (helping, winning a game, a good meme…). These points are separate from the points you get for catching animals.
+- `/points give @user [amount] [reason]`, `/points balance`, `/points leaderboard [all time / 7 days / 30 days]`, `/points history`
+- Reacting to a message with the points emoji (⭐ by default) gives its author 1 point
+- Rules against abuse: no giving to yourself or to bots, a daily giving limit (5) and a cooldown before giving to the same person again (1 hour)
+- Each server picks its own name and emoji (karma 🔥, coins 🪙, …), limits, who can give and whether reactions count, with `/points config set`
+- Reward roles: `/points rewards add @role 100` gives a role automatically at 100 points
+- Admins can adjust anyone with `/points add` and `/points remove`
+
+**Database**
+- New tables `points_config`, `points_balances`, `points_log` and `points_reward_roles`. They are created automatically on startup; existing catches aren't touched.
+
+**Discord settings**
+- Reward roles need the **Manage Roles** permission, and the bot's role must be above the reward roles. New invite permissions: `268520448`.
+
 ## 2026-12-01: renamed to Leashbot
 - The bot is now called **Leashbot**, and the GitHub repo is `the1er/leashbot` (it used to be `the1er/Dogbot`; GitHub redirects the old link)
 - `/kennel` is now `/collection`, and `/dogdex` is now `/dex`
