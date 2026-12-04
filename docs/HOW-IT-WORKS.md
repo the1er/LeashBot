@@ -26,7 +26,7 @@ The **token is never on GitHub**. It lives in Railway's *Variables* and in your 
 | File | Purpose |
 |---|---|
 | `bot.py` | The whole bot (see below) |
-| `cards.py` | Draws all the images: the profile and rank cards, the spawn card, `/collection` and `/dex`. Also lists the profile **themes** (see *Profiles* below) |
+| `cards.py` | Draws all the images: the profile and rank cards, the sprite on spawns, `/collection` and `/dex`. Also lists the profile **themes** (see *Profiles* below) |
 | `assets/fonts/` | The Inter font used on the images, with its free license (`OFL.txt`) |
 | `assets/sprites/` | One 24×24 pixel-art PNG per animal. The bot enlarges them without blurring. |
 | `requirements.txt` | Python libraries to install: `discord.py`, `python-dotenv`, `pillow` (for drawing images) |
@@ -66,7 +66,7 @@ The file is split into sections, top to bottom:
    | Mythic | 🔴 | 0.9% | 250 | 175 | Cerberus Pup | Nine-Tailed Cat |
    | Secret | 🌈 | 0.1% | 1000 | 300 | Russel (the dev dog) | Cosmic Cat |
 
-   A spawn first picks a **tier** (by the chances above), then a random animal from that tier. The chance on the spawn card is the tier's chance divided by the number of animals in it.
+   A spawn first picks a **tier** (by the chances above), then a random animal from that tier. The chance in the spawn message is the tier's chance.
 
    The tier settings live in `TIERS`; Legendary and rarer get a 🚨 alert (`HYPE_TIER`) and a glowing card, and Secret cards get a rainbow border. Secret animals stay `???` in `/dex` until someone in the server has caught one.
 
@@ -93,7 +93,7 @@ The file is split into sections, top to bottom:
 
 4. **The bot** (`LeashBot` class):
    - **`spawn_loop`** runs every 15 seconds. For each configured channel with no dog waiting, it checks whether that channel's random timer has run out, then calls `spawn_animal`.
-   - **`spawn_animal`** picks an animal and posts "A wild … appeared!" with a **spawn card** image: the sprite in its tier's card style, the chance and the reward. The images are drawn once and then kept in memory.
+   - **`spawn_animal`** picks an animal and posts "A wild … appeared!" as a compact message in the tier's colour, with the animal's sprite as a small picture in the corner. The sprites are enlarged once and then kept in memory.
    - **`on_message`** runs for every message. If it's the waiting animal's catch word (`woof` for a dog), the animal is removed from the waiting list immediately, so only the first person wins, and **`handle_catch`** saves it, changes the card to "caught by X in 3.21s" (with score, XP and Dex progress), and schedules the next spawn. Any other message gives chat XP (at most once a minute per person).
    - Every message (from a person, in a server) adds 1 to that person's message count for today.
    - **`on_voice_state_update`** notices people joining and leaving voice; **`voice_loop`** saves voice time every 5 minutes (see *Activity* below).

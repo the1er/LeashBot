@@ -503,22 +503,11 @@ def draw_card(img: Image.Image, x: float, y: float, w: float, h: float, animal: 
         d.text(p(x + w - 15.5 - tw / 2, y + 19), txt, font=f_c, fill=(20, 20, 26, 255), anchor="mm")
 
 
-def render_spawn(animal: CardAnimal, chance: str, hype: bool) -> bytes:
-    """The big card shown when an animal appears."""
-    cw, ch = 300, 340
-    pad = 34
-    width, height = cw + 2 * pad, ch + 2 * pad + 34
-    img = Image.new("RGBA", p(width, height), rgb(PAGE_BG) + (255,))
-    border, _ = TIER_STYLE.get(animal.tier, TIER_STYLE["Common"])
-    d = ImageDraw.Draw(img)
-    pill = f"{animal.tier.upper()}  ·  {chance}"
-    f_p = font("Bold", 15)
-    tw = d.textlength(pill, font=f_p) / S
-    d.rounded_rectangle(p(width / 2 - tw / 2 - 14, 18, width / 2 + tw / 2 + 14, 46), radius=8 * S,
-                        outline=rgb(border) + (255,), width=2 * S)
-    d.text(p(width / 2, 32), pill, font=f_p, fill=rgb(border) + (255,), anchor="mm")
-    draw_card(img, pad, pad + 34, cw, ch, animal, sprite_scale=8, name_size=26, label_size=14, radius=20)
-    return finish_plain(img, radius=24)
+def render_sprite(key: str, scale: int = 8) -> bytes:
+    """Just the sprite with sharp pixels on a see-through background (the small picture on a spawn)."""
+    out = io.BytesIO()
+    sprite_image(key, scale).save(out, format="PNG", optimize=True)
+    return out.getvalue()
 
 
 def finish_plain(img: Image.Image, radius: int = 24) -> bytes:

@@ -22,7 +22,7 @@ from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 from cards import (DEFAULT_THEME, THEME_LOOKUP, THEMES, CardAnimal, ProfileData, clean_text, render_collection,
-                   render_profile, render_rank, render_spawn, voice_text)
+                   render_profile, render_rank, render_sprite, voice_text)
 
 load_dotenv()
 
@@ -771,9 +771,8 @@ def card_animal(a: Rarity, count: int = 1, locked: bool = False) -> CardAnimal:
 
 @lru_cache(maxsize=32)
 def spawn_card_png(name: str) -> bytes:
-    """The spawn card never changes for an animal, so each one is only drawn once."""
-    a = ANIMAL_BY_NAME[name.lower()]
-    return render_spawn(card_animal(a), f"{a.tier.weight / TOTAL_WEIGHT:.1%}".replace(".0%", "%"), a.tier_index >= HYPE_TIER)
+    """The small sprite picture on a spawn. It never changes, so each one is only drawn once."""
+    return render_sprite(ANIMAL_BY_NAME[name.lower()].sprite)
 
 
 def tier_groups(cards_for: dict[str, CardAnimal]) -> list[tuple[str, str, list[CardAnimal]]]:
@@ -856,7 +855,7 @@ class LeashBot(commands.Bot):
         embed.set_author(name=f"{species.emoji} Wild {species.name}  ·  {tier.icon} {tier.label}")
         embed.set_footer(text=f"{tier.label} animals spawn {tier.weight / TOTAL_WEIGHT:.1%} of the time  ·  "
                               f"worth {rarity.points} score and {tier.xp} XP")
-        embed.set_image(url="attachment://spawn.png")
+        embed.set_thumbnail(url="attachment://spawn.png")  # small, in the corner
         png = await asyncio.to_thread(spawn_card_png, rarity.name)
         msg = await channel.send(embed=embed, file=discord.File(io.BytesIO(png), filename="spawn.png"))
         self.active[channel.id] = ActiveSpawn(rarity, time.time(), msg)
@@ -967,7 +966,7 @@ class LeashBot(commands.Bot):
         caught.add_field(name="XP", value=f"+{tier.xp}")
         caught.add_field(name="Dex", value=f"{found}/{DEX_TOTAL}")
         caught.set_footer(text=f"{user.display_name} now has {owned}× {rarity.name}", icon_url=user.display_avatar.url)
-        caught.set_thumbnail(url="attachment://spawn.png")  # the spawn card stays attached to the message
+        caught.set_thumbnail(url="attachment://spawn.png")  # the sprite stays attached to the message
         try:
             await spawn.message.edit(embed=caught)
         except discord.HTTPException:
