@@ -12,9 +12,28 @@ Wild animals show up in a channel of your Discord server. The first person to ty
 | `/setup [channel]` | Makes dogs start spawning in a channel (admins only) |
 | `/stop` | Stops spawning in this server (admins only) |
 | `/forcespawn [species] [tier]` | Spawns an animal right away (admins only, useful for testing) |
-| `/collection [user]` | Shows the animals you or someone else caught |
-| `/leaderboard` | Shows the top 10 catchers in this server |
+| `/collection [user]` | Shows the animals you or someone else caught, and your Dex progress |
+| `/leaderboard [board]` | Top 10 by catches, levels, points, messages or voice time |
 | `/dex` | Lists every animal and rarity with its spawn chance |
+| `/help` | Shows every command |
+
+### Profiles and levels
+Everyone earns XP in the server by chatting, catching animals and receiving points, and levels up. The bot also counts messages and voice time (never message text). `/profile` shows it all on a big card; `/rank` is the small version.
+
+![Example profile card](docs/profile-example.png)
+
+![Example rank card](docs/rank-example.png)
+
+| Command | What it does |
+|---|---|
+| `/profile [user]` | The big profile card: level, XP bar, bio, favorite animal, stats and activity (messages, voice time, streak, 30-day chart) |
+| `/rank [user]` | The small card: level, rank and XP bar |
+| `/serverstats` | How active the server is: messages, voice time, active members, top chatters |
+| `/customize` | Changes your bio, accent colour, background theme and favorite animal |
+| `/levels rewards list` | Shows which roles and themes you unlock at which level |
+| `/levels settings` | Chat XP on/off, where level-up messages go (admins only) |
+| `/levels rewards add` / `remove` | Gives a role automatically at a level (admins only) |
+| `/levels set` | Sets someone's level (admins only) |
 
 ### Points
 Members can also give each other points for anything: helping out, winning a game, a good meme. Each server chooses what the points are called.

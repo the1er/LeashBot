@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-12-04: big and small profiles, activity tracking (on `beta`)
+- `/profile` is now the **big card**: everything from before, plus an activity section with all-time messages, voice time, a **daily streak** and a **30-day chart** of messages per day
+- New `/rank`: a **small card** with name, rank, level, XP bar, messages, streak and animals
+- **Activity tracking**: the bot counts messages and time in voice channels per person per day (UTC). Only the counts are saved, never what people write. The AFK channel doesn't count.
+- `/leaderboard` has two new boards: 💬 messages and 🎙️ voice time, both over the last 7 days
+- New `/serverstats`: messages, voice time and active members for today, 7 and 30 days, the busiest day and this week's top chatters and voice users
+- New table `activity`, created automatically
+
+## 2026-12-04: new look, profiles and levels (on `beta`)
+**Profiles**
+- `/profile [user]` shows a **profile card image**: avatar, level and XP bar, rank, bio, favorite animal, and stats (animals, catch score, points, fastest catch)
+- `/customize` changes your card: a **bio**, an **accent colour** (10 named colours or any hex code), a **background theme** and your **favorite animal** (one you've caught)
+- 8 themes. Midnight and Forest are free; Ocean, Sunset, Candy, Ember, Aurora and Cosmic unlock at levels 5, 10, 15, 20, 30 and 50
+
+**Levels**
+- Everyone earns **XP** per server: chatting (15–25 XP, at most once a minute), catching (10 XP for Common up to 250 for Cosmic) and receiving points (10 XP per point)
+- Level-up messages show new levels, unlocked themes and roles. Admins choose where they go, or turn them off, with `/levels settings`; they can also turn off chat XP there
+- Level roles: `/levels rewards add @role 10` gives a role at level 10. `/levels set` lets admins set someone's level
+
+**New layouts**
+- Spawns show the species, rarity tier with an icon, chance and reward; Legendary and rarer get a 🚨 alert
+- Catches show score, XP, Dex progress and a 🆕 badge for a first catch
+- `/collection` shows Dex progress and every rarity, with 🔒 for ones you haven't found yet
+- `/leaderboard` has three boards: catches, levels and points, and shows your own rank
+- `/points give`, `/points balance` (with progress to the next reward role) and `/points history` (received 📥 / given 📤) are redesigned
+- New `/help` with every command
+
+**Technical**
+- New file `cards.py` draws the profile card with the Pillow library (added to `requirements.txt`), using the Inter font in `assets/fonts` (free license, `OFL.txt`)
+- New tables `levels`, `level_config`, `level_reward_roles` and `profiles`, created automatically. Existing data isn't touched.
+
+## 2026-12-04: beta test bot
+- Added a second bot, **Leashbot Beta**, for trying out changes in a private test server before they reach the real bot
+- New `beta` branch on GitHub, deployed by a new Railway environment `beta` with its own token and its own Volume
+- Workflow: change `beta` → test → merge `beta` into `main`
+- Documented the setup and the Discord invite settings in `docs/HOSTING.md`, with new troubleshooting entries (everything happens twice, wrong branch, shared Volume)
+
 ## 2026-12-04: points system
 **Bot**
 - New `/points` commands: a general points system where members give each other points for anything (helping, winning a game, a good meme…). These points are separate from the points you get for catching animals.
