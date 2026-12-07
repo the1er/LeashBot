@@ -10,7 +10,6 @@ import io
 import logging
 import os
 import random
-import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -22,8 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from cards import (DEFAULT_THEME, THEME_LOOKUP, THEMES, CardAnimal, HistoryRow, Person, PointsCardData, ProfileData,
-                   clean_text, render_collection, render_give, render_history, render_podium, render_points_card,
+from cards import (DEFAULT_THEME, THEME_LOOKUP, THEMES, CardAnimal, ProfileData, clean_text, render_collection,
                    render_profile, render_rank, render_sprite, voice_text)
 
 load_dotenv()
@@ -177,44 +175,10 @@ def roll_animal(tier_index: int | None = None, species_key: str | None = None) -
 
 
 # --------------------------------------------------------------------------- #
-# Points system: settings each server can change with /points config
-# (these points are separate from the points you get for catching animals)
-# --------------------------------------------------------------------------- #
-@dataclass
-class PointsConfig:
-    name: str = "points"          # what the points are called, e.g. "karma", "coins", "rep"
-    emoji: str = "⭐"             # shown next to amounts, and the reaction that gives a point
-    daily_limit: int = 5          # how many points one person can give per day (UTC)
-    cooldown_sec: int = 3600      # wait before giving to the same person again
-    giver_role_id: int | None = None  # if set, only this role (and admins) can give points
-    reactions_on: bool = True     # reacting with the emoji gives the message's author 1 point
-    manager_role_id: int | None = None   # Points Managers: add/remove points, run the shop, bonus and seasons
-    log_channel_id: int | None = None    # admin actions and shop purchases are posted here
-    recap_channel_id: int | None = None  # the weekly recap (Mondays) and season results go here
-    recap_week: str | None = None        # the last week a recap was posted, e.g. "2026-W49"
-    bonus_multiplier: int = 1            # 2 or 3 during a bonus event
-    bonus_until: float = 0.0             # when the bonus event ends (unix time)
-    monthly_seasons: bool = False        # end the season automatically on the 1st of every month
-    season: int = 1                      # the current season number
-    season_started: float = 0.0
-
-    def bonus_active(self) -> int:
-        """The multiplier right now (1 when there's no bonus event)."""
-        return self.bonus_multiplier if self.bonus_multiplier > 1 and self.bonus_until > time.time() else 1
-
-    def fmt(self, amount: int) -> str:
-        return f"**{amount}** {self.emoji} {self.name}"
-
-
-RECEIVED_KINDS = "('give', 'react', 'admin', 'bonus')"   # points_log kinds that count as "received"
-
-
-# --------------------------------------------------------------------------- #
 # Levels: everyone earns XP in a server and levels up
 # --------------------------------------------------------------------------- #
 CHAT_XP = (15, 25)        # random XP for a chat message...
 CHAT_XP_COOLDOWN = 60     # ...at most once a minute per person, so spamming doesn't help
-XP_PER_POINT = 10         # XP for every point someone gives you (/points give or a reaction)
 # Catching gives the XP of the animal's tier (see TIERS: 10 for Common up to 250 for Cosmic)
 
 
@@ -306,69 +270,6 @@ class Database:
                 PRIMARY KEY (guild_id, user_id)
             );
 
-            -- points system (separate from catch points)
-            CREATE TABLE IF NOT EXISTS points_config (
-                guild_id      INTEGER PRIMARY KEY,
-                name          TEXT,
-                emoji         TEXT,
-                daily_limit   INTEGER,
-                cooldown_sec  INTEGER,
-                giver_role_id INTEGER,
-                reactions_on  INTEGER
-            );
-            CREATE TABLE IF NOT EXISTS points_balances (
-                guild_id INTEGER NOT NULL,
-                user_id  INTEGER NOT NULL,
-                points   INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (guild_id, user_id)
-            );
-            CREATE TABLE IF NOT EXISTS points_log (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id   INTEGER NOT NULL,
-                from_id    INTEGER NOT NULL,
-                to_id      INTEGER NOT NULL,
-                amount     INTEGER NOT NULL,
-                kind       TEXT    NOT NULL,   -- 'give', 'react' or 'admin'
-                reason     TEXT,
-                created_at REAL    NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS points_log_guild_time ON points_log (guild_id, created_at);
-            CREATE TABLE IF NOT EXISTS shop_items (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id    INTEGER NOT NULL,
-                name        TEXT    NOT NULL,
-                price       INTEGER NOT NULL,
-                description TEXT,
-                emoji       TEXT,
-                role_id     INTEGER,             -- buying it gives this role (optional)
-                stock       INTEGER,             -- NULL = unlimited
-                active      INTEGER NOT NULL DEFAULT 1
-            );
-            CREATE TABLE IF NOT EXISTS shop_purchases (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                guild_id   INTEGER NOT NULL,
-                user_id    INTEGER NOT NULL,
-                item_id    INTEGER NOT NULL,
-                item_name  TEXT    NOT NULL,
-                price      INTEGER NOT NULL,
-                created_at REAL    NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS points_seasons (   -- the top 3 of every finished season
-                guild_id INTEGER NOT NULL,
-                season   INTEGER NOT NULL,
-                place    INTEGER NOT NULL,
-                user_id  INTEGER NOT NULL,
-                points   INTEGER NOT NULL,
-                ended_at REAL    NOT NULL,
-                PRIMARY KEY (guild_id, season, place)
-            );
-            CREATE TABLE IF NOT EXISTS points_reward_roles (
-                guild_id  INTEGER NOT NULL,
-                role_id   INTEGER NOT NULL,
-                threshold INTEGER NOT NULL,
-                PRIMARY KEY (guild_id, role_id)
-            );
-
             -- levels and profiles
             CREATE TABLE IF NOT EXISTS levels (
                 guild_id INTEGER NOT NULL,
@@ -411,20 +312,7 @@ class Database:
             """
         )
         self.conn.commit()
-        self._add_columns("points_config", {
-            "manager_role_id": "INTEGER", "log_channel_id": "INTEGER", "recap_channel_id": "INTEGER",
-            "recap_week": "TEXT", "bonus_multiplier": "INTEGER", "bonus_until": "REAL",
-            "monthly_seasons": "INTEGER", "season": "INTEGER", "season_started": "REAL",
-        })
         self._migrate_legacy_dogs()
-
-    def _add_columns(self, table: str, columns: dict[str, str]):
-        """Adds columns that older databases don't have yet (CREATE TABLE IF NOT EXISTS skips existing tables)."""
-        have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
-        for name, kind in columns.items():
-            if name not in have:
-                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
-        self.conn.commit()
 
     def _migrate_legacy_dogs(self):
         """Renames catches of the old made-up dog rarities (Mutt, Cosmic Hound, ...) to the new sprite animals.
@@ -537,248 +425,21 @@ class Database:
             entry[1] += r["count"]
         return sorted(((uid, p, n) for uid, (p, n) in totals.items()), key=lambda x: x[1], reverse=True)
 
-    # points system
-    def points_config(self, guild_id: int) -> "PointsConfig":
-        row = self.conn.execute("SELECT * FROM points_config WHERE guild_id = ?", (guild_id,)).fetchone()
-        cfg = PointsConfig()
-        if row:
-            for field in PointsConfig.__dataclass_fields__:
-                if row[field] is not None:
-                    setattr(cfg, field, bool(row[field]) if field in ("reactions_on", "monthly_seasons") else row[field])
-        return cfg
-
-    def set_points_config(self, guild_id: int, **changes):
-        """Saves only the settings passed in, e.g. set_points_config(gid, name="karma")."""
-        self.conn.execute("INSERT OR IGNORE INTO points_config (guild_id) VALUES (?)", (guild_id,))
-        for field, value in changes.items():
-            assert field in PointsConfig.__dataclass_fields__
-            self.conn.execute(f"UPDATE points_config SET {field} = ? WHERE guild_id = ?", (value, guild_id))
-        self.conn.commit()
-
-    def points_balance(self, guild_id: int, user_id: int) -> int:
-        row = self.conn.execute(
-            "SELECT points FROM points_balances WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
-        ).fetchone()
-        return row["points"] if row else 0
-
-    def change_points(self, guild_id: int, from_id: int, to_id: int, amount: int, kind: str, reason: str | None) -> tuple[int, int]:
-        """Adds (or with a negative amount, removes) points. Balances never go below 0.
-        Returns (amount actually changed, new balance)."""
-        old = self.points_balance(guild_id, to_id)
-        new = max(0, old + amount)
-        changed = new - old
-        self.conn.execute(
-            "INSERT INTO points_balances (guild_id, user_id, points) VALUES (?, ?, ?) "
-            "ON CONFLICT(guild_id, user_id) DO UPDATE SET points = excluded.points",
-            (guild_id, to_id, new),
-        )
-        self.conn.execute(
-            "INSERT INTO points_log (guild_id, from_id, to_id, amount, kind, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, from_id, to_id, changed, kind, reason, time.time()),
-        )
-        self.conn.commit()
-        return changed, new
-
-    def points_given_since(self, guild_id: int, user_id: int, since: float) -> int:
-        row = self.conn.execute(
-            "SELECT COALESCE(SUM(amount), 0) AS total FROM points_log "
-            "WHERE guild_id = ? AND from_id = ? AND kind IN ('give', 'react') AND created_at >= ?",
-            (guild_id, user_id, since),
-        ).fetchone()
-        return row["total"]
-
-    def last_points_give(self, guild_id: int, from_id: int, to_id: int) -> float | None:
-        row = self.conn.execute(
-            "SELECT MAX(created_at) AS t FROM points_log "
-            "WHERE guild_id = ? AND from_id = ? AND to_id = ? AND kind IN ('give', 'react')",
-            (guild_id, from_id, to_id),
-        ).fetchone()
-        return row["t"]
-
-    def points_leaderboard(self, guild_id: int, since: float | None = None, limit: int = 10) -> list[tuple[int, int]]:
-        """(user_id, points). Without `since`: current balances. With it: points received since then."""
-        if since is None:
-            rows = self.conn.execute(
-                "SELECT user_id, points AS total FROM points_balances WHERE guild_id = ? AND points > 0 "
-                "ORDER BY points DESC LIMIT ?", (guild_id, limit)
-            )
-        else:
-            rows = self.conn.execute(
-                f"SELECT to_id AS user_id, SUM(amount) AS total FROM points_log WHERE guild_id = ? AND created_at >= ? "
-                f"AND kind IN {RECEIVED_KINDS} GROUP BY to_id HAVING total > 0 ORDER BY total DESC LIMIT ?", (guild_id, since, limit)
-            )
-        return [(r["user_id"], r["total"]) for r in rows]
-
-    def points_history(self, guild_id: int, user_id: int, limit: int = 10) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT * FROM points_log WHERE guild_id = ? AND (from_id = ? OR to_id = ?) AND amount != 0 "
-            "ORDER BY created_at DESC LIMIT ?", (guild_id, user_id, user_id, limit)
-        ).fetchall()
-
-    def set_reward_role(self, guild_id: int, role_id: int, threshold: int):
-        self.conn.execute(
-            "INSERT INTO points_reward_roles (guild_id, role_id, threshold) VALUES (?, ?, ?) "
-            "ON CONFLICT(guild_id, role_id) DO UPDATE SET threshold = excluded.threshold",
-            (guild_id, role_id, threshold),
-        )
-        self.conn.commit()
-
-    def remove_reward_role(self, guild_id: int, role_id: int) -> bool:
-        cur = self.conn.execute("DELETE FROM points_reward_roles WHERE guild_id = ? AND role_id = ?", (guild_id, role_id))
-        self.conn.commit()
-        return cur.rowcount > 0
-
-    def reward_roles(self, guild_id: int) -> list[tuple[int, int]]:
-        """(role_id, threshold), lowest threshold first."""
-        rows = self.conn.execute(
-            "SELECT role_id, threshold FROM points_reward_roles WHERE guild_id = ? ORDER BY threshold", (guild_id,)
-        )
-        return [(r["role_id"], r["threshold"]) for r in rows]
-
-    def points_rank(self, guild_id: int, user_id: int) -> int | None:
-        points = self.points_balance(guild_id, user_id)
-        if points <= 0:
-            return None
-        row = self.conn.execute(
-            "SELECT COUNT(*) AS n FROM points_balances WHERE guild_id = ? AND points > ?", (guild_id, points)
-        ).fetchone()
-        return row["n"] + 1
-
-    def points_received_since(self, guild_id: int, user_id: int, since: float) -> int:
-        row = self.conn.execute(
-            f"SELECT COALESCE(SUM(amount), 0) AS t FROM points_log WHERE guild_id = ? AND to_id = ? "
-            f"AND created_at >= ? AND kind IN {RECEIVED_KINDS}", (guild_id, user_id, since)).fetchone()
-        return row["t"]
-
-    def points_all_time(self, guild_id: int, user_id: int) -> tuple[int, int]:
-        """(everything ever received, everything spent in the shop). Season resets don't change these."""
-        row = self.conn.execute(
-            f"SELECT COALESCE(SUM(CASE WHEN kind IN {RECEIVED_KINDS} AND amount > 0 THEN amount END), 0) AS earned, "
-            f"COALESCE(-SUM(CASE WHEN kind = 'shop' THEN amount END), 0) AS spent "
-            f"FROM points_log WHERE guild_id = ? AND to_id = ?", (guild_id, user_id)).fetchone()
-        return row["earned"], row["spent"]
-
-    def points_daily(self, guild_id: int, user_id: int, days: int = 30) -> list[int]:
-        """Points received per day (UTC), oldest first, today last."""
-        start = utc_today() - timedelta(days=days - 1)
-        since = datetime(start.year, start.month, start.day, tzinfo=timezone.utc).timestamp()
-        out = [0] * days
-        for r in self.conn.execute(
-                f"SELECT created_at, amount FROM points_log WHERE guild_id = ? AND to_id = ? AND created_at >= ? "
-                f"AND kind IN {RECEIVED_KINDS} AND amount > 0", (guild_id, user_id, since)):
-            i = (datetime.fromtimestamp(r["created_at"], timezone.utc).date() - start).days
-            if 0 <= i < days:
-                out[i] += r["amount"]
-        return out
-
-    def points_givers(self, guild_id: int, since: float, limit: int = 3) -> list[tuple[int, int]]:
-        """Who gave the most (with /points give or reactions) since then."""
-        rows = self.conn.execute(
-            "SELECT from_id, SUM(amount) AS total FROM points_log WHERE guild_id = ? AND created_at >= ? "
-            "AND kind IN ('give', 'react') GROUP BY from_id ORDER BY total DESC LIMIT ?", (guild_id, since, limit))
-        return [(r["from_id"], r["total"]) for r in rows]
-
-    def points_week_summary(self, guild_id: int, since: float) -> dict:
-        row = self.conn.execute(
-            "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(DISTINCT from_id) AS givers, COUNT(DISTINCT to_id) AS receivers "
-            "FROM points_log WHERE guild_id = ? AND created_at >= ? AND kind IN ('give', 'react', 'bonus')",
-            (guild_id, since)).fetchone()
-        best = self.conn.execute(
-            "SELECT from_id, to_id, amount, reason FROM points_log WHERE guild_id = ? AND created_at >= ? "
-            "AND kind = 'give' AND reason IS NOT NULL ORDER BY amount DESC, created_at DESC LIMIT 1",
-            (guild_id, since)).fetchone()
-        return {"total": row["total"], "givers": row["givers"], "receivers": row["receivers"], "highlight": best}
-
-    def all_points_configs(self) -> list[int]:
-        return [r["guild_id"] for r in self.conn.execute("SELECT guild_id FROM points_config")]
-
-    # shop
-    def shop_items(self, guild_id: int) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT * FROM shop_items WHERE guild_id = ? AND active = 1 ORDER BY price, name", (guild_id,)).fetchall()
-
-    def shop_item(self, guild_id: int, item_id: int) -> sqlite3.Row | None:
-        return self.conn.execute(
-            "SELECT * FROM shop_items WHERE guild_id = ? AND id = ? AND active = 1", (guild_id, item_id)).fetchone()
-
-    def add_shop_item(self, guild_id: int, name: str, price: int, description: str | None, emoji: str | None,
-                      role_id: int | None, stock: int | None) -> int:
-        cur = self.conn.execute(
-            "INSERT INTO shop_items (guild_id, name, price, description, emoji, role_id, stock) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, name, price, description, emoji, role_id, stock))
-        self.conn.commit()
-        return cur.lastrowid
-
-    def remove_shop_item(self, guild_id: int, item_id: int):
-        # kept in the table (marked inactive) so old purchases still make sense
-        self.conn.execute("UPDATE shop_items SET active = 0 WHERE guild_id = ? AND id = ?", (guild_id, item_id))
-        self.conn.commit()
-
-    def buy(self, guild_id: int, user_id: int, item: sqlite3.Row) -> int:
-        """Takes the points, lowers the stock and saves the purchase. Returns the new balance."""
-        _, balance = self.change_points(guild_id, user_id, user_id, -item["price"], "shop", item["name"])
-        if item["stock"] is not None:
-            self.conn.execute("UPDATE shop_items SET stock = stock - 1 WHERE id = ?", (item["id"],))
-        self.conn.execute(
-            "INSERT INTO shop_purchases (guild_id, user_id, item_id, item_name, price, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (guild_id, user_id, item["id"], item["name"], item["price"], time.time()))
-        self.conn.commit()
-        return balance
-
-    def purchases(self, guild_id: int, limit: int = 15) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT * FROM shop_purchases WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?", (guild_id, limit)).fetchall()
-
-    # seasons
-    def end_season(self, guild_id: int) -> tuple[int, list[tuple[int, int]]]:
-        """Saves the top 3, sets every balance back to 0 and starts the next season.
-        Returns (the season that ended, its top 3 as (user_id, points))."""
-        cfg = self.points_config(guild_id)
-        top = self.points_leaderboard(guild_id, limit=3)
-        now = time.time()
-        for place, (uid, pts) in enumerate(top, start=1):
-            self.conn.execute(
-                "INSERT OR REPLACE INTO points_seasons (guild_id, season, place, user_id, points, ended_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)", (guild_id, cfg.season, place, uid, pts, now))
-        self.conn.execute("UPDATE points_balances SET points = 0 WHERE guild_id = ?", (guild_id,))
-        self.conn.commit()
-        self.set_points_config(guild_id, season=cfg.season + 1, season_started=now)
-        return cfg.season, top
-
-    def season_badges(self, guild_id: int, user_id: int) -> list[tuple[int, int]]:
-        rows = self.conn.execute(
-            "SELECT season, place FROM points_seasons WHERE guild_id = ? AND user_id = ? ORDER BY season DESC",
-            (guild_id, user_id))
-        return [(r["season"], r["place"]) for r in rows]
-
-    def season_results(self, guild_id: int, limit: int = 5) -> list[tuple[int, list[tuple[int, int]]]]:
-        """The last few finished seasons: (season, [(user_id, points), ...top 3])."""
-        out: dict[int, list] = {}
-        for r in self.conn.execute(
-                "SELECT season, place, user_id, points FROM points_seasons WHERE guild_id = ? ORDER BY season DESC, place",
-                (guild_id,)):
-            out.setdefault(r["season"], []).append((r["user_id"], r["points"]))
-        return list(out.items())[:limit]
-
     # owner tools
     def reset_user(self, guild_id: int, user_id: int, what: str):
         tables = {
-            "points": ["points_balances"],
             "levels": ["levels"],
             "catches": ["catches", "player_stats"],
         }
         chosen = sum(tables.values(), []) if what == "everything" else tables[what]
         for table in chosen:
             self.conn.execute(f"DELETE FROM {table} WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
-        if what in ("points", "everything"):
-            self.conn.execute("DELETE FROM points_log WHERE guild_id = ? AND (to_id = ? OR from_id = ?)", (guild_id, user_id, user_id))
         self.conn.commit()
 
     def global_stats(self) -> dict:
         one = lambda q: self.conn.execute(q).fetchone()[0] or 0
         return {
             "catches": one("SELECT SUM(count) FROM catches"),
-            "points": one(f"SELECT SUM(amount) FROM points_log WHERE kind IN ('give', 'react')"),
             "players": one("SELECT COUNT(*) FROM levels"),
             "messages": one("SELECT SUM(messages) FROM activity"),
             "spawn_servers": one("SELECT COUNT(*) FROM guild_config"),
@@ -1036,7 +697,6 @@ class LeashBot(commands.Bot):
             log.info("Synced global commands (can take a while to show up the first time)")
         self.spawn_loop.start()
         self.voice_loop.start()
-        self.points_loop.start()
 
     async def close(self):
         self.save_voice_time()
@@ -1202,11 +862,6 @@ class LeashBot(commands.Bot):
                 return []
         return new
 
-    async def update_reward_roles(self, guild: discord.Guild, user_id: int, balance: int) -> list[discord.Role]:
-        """Points reward roles."""
-        ids = [rid for rid, threshold in self.db.reward_roles(guild.id) if balance >= threshold]
-        return await self.give_roles(guild, user_id, ids, f"Reached {balance} points")
-
     # ----- levels ----- #
     async def grant_xp(self, guild: discord.Guild, user_id: int, amount: int, channel: discord.abc.Messageable | None):
         """Adds XP; on a level-up, hands out level roles and posts the level-up card."""
@@ -1239,79 +894,6 @@ class LeashBot(commands.Bot):
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             pass
-
-    # ----- points system ----- #
-    def check_give(self, guild_id: int, giver: discord.Member, target: discord.Member, amount: int) -> str | None:
-        """Returns why `giver` can't give `amount` points to `target` right now, or None if they can."""
-        cfg = self.db.points_config(guild_id)
-        if target.id == giver.id:
-            return f"You can't give {cfg.name} to yourself!"
-        if target.bot:
-            return f"Bots don't need {cfg.name}. 🤖"
-        if cfg.giver_role_id and not giver.guild_permissions.manage_guild \
-                and not any(r.id == cfg.giver_role_id for r in giver.roles):
-            return f"Only members with the <@&{cfg.giver_role_id}> role can give {cfg.name}."
-        left = self.points_left_today(guild_id, giver.id)
-        if amount > left:
-            return f"You can only give {cfg.fmt(max(left, 0))} more today (the limit is {cfg.daily_limit} a day)."
-        last = self.db.last_points_give(guild_id, giver.id, target.id)
-        if last and time.time() - last < cfg.cooldown_sec:
-            return f"You gave {target.display_name} {cfg.name} recently. Try again <t:{int(last + cfg.cooldown_sec)}:R>."
-        return None
-
-    def points_left_today(self, guild_id: int, user_id: int) -> int:
-        start_of_day = time.time() // 86400 * 86400  # midnight UTC
-        cfg = self.db.points_config(guild_id)
-        return max(0, cfg.daily_limit - self.db.points_given_since(guild_id, user_id, start_of_day))
-
-    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
-        """Reacting with the points emoji gives the message's author 1 point."""
-        if not payload.guild_id or not payload.member or payload.member.bot or not payload.message_author_id:
-            return
-        cfg = self.db.points_config(payload.guild_id)
-        if not cfg.reactions_on or str(payload.emoji) != cfg.emoji:
-            return
-        guild = self.get_guild(payload.guild_id)
-        if not guild:
-            return
-        try:
-            target = guild.get_member(payload.message_author_id) or await guild.fetch_member(payload.message_author_id)
-        except discord.HTTPException:
-            return  # the author left the server
-        if self.check_give(guild.id, payload.member, target, 1):
-            return  # silently ignore: reactions shouldn't spam the chat with errors
-        multiplier, _, _ = await give_points(guild, payload.member, target, 1, "react", "reaction")
-        await self.grant_xp(guild, target.id, multiplier * XP_PER_POINT, guild.get_channel(payload.channel_id))
-
-    # ----- points: bonus events ending, the weekly recap, monthly seasons ----- #
-    @tasks.loop(minutes=10)
-    async def points_loop(self):
-        now = datetime.now(timezone.utc)
-        week = f"{now.isocalendar().year}-W{now.isocalendar().week:02d}"
-        for gid in self.db.all_points_configs():
-            guild = self.get_guild(gid)
-            if guild is None:
-                continue
-            cfg = self.db.points_config(gid)
-            try:
-                if cfg.bonus_multiplier > 1 and 0 < cfg.bonus_until <= now.timestamp():
-                    self.db.set_points_config(gid, bonus_multiplier=1, bonus_until=0)
-                    await log_event(guild, "🔥 The bonus event is over.", 0xFF9F43)
-                if cfg.recap_channel_id and now.weekday() == 0 and cfg.recap_week != week:
-                    self.db.set_points_config(gid, recap_week=week)  # first, so a failure doesn't post it again and again
-                    channel = guild.get_channel(cfg.recap_channel_id)
-                    if channel:
-                        await channel.send(**await build_recap(guild), allowed_mentions=discord.AllowedMentions.none())
-                if cfg.monthly_seasons and cfg.season_started:
-                    started = datetime.fromtimestamp(cfg.season_started, timezone.utc)
-                    if (started.year, started.month) != (now.year, now.month):
-                        await finish_season(guild, None, None)
-            except Exception:
-                log.exception("Points loop failed for %s", guild.name)
-
-    @points_loop.before_loop
-    async def before_points_loop(self):
-        await self.wait_until_ready()
 
 bot = LeashBot()
 
@@ -1405,7 +987,6 @@ async def collection_cmd(interaction: discord.Interaction, user: discord.Member 
 @app_commands.choices(board=[
     app_commands.Choice(name="🐾 Catches (catch score)", value="catches"),
     app_commands.Choice(name="⬆️ Levels (XP)", value="levels"),
-    app_commands.Choice(name="⭐ Points", value="points"),
     app_commands.Choice(name="💬 Messages (last 7 days)", value="messages"),
     app_commands.Choice(name="🎙️ Voice time (last 7 days)", value="voice"),
 ])
@@ -1421,10 +1002,7 @@ async def leaderboard_cmd(interaction: discord.Interaction, board: app_commands.
             lines.append(f"{rank_prefix(i)} <@{uid}>  ·  **Level {lvl}**  ·  {xp:,} XP")
         title, color = "⬆️ Top Levels", 0x54A0FF
         my_rank, my_text = bot.db.level_rank(gid, me), f"level {level_info(bot.db.xp(gid, me))[0]}"
-        empty = "Nobody has any XP yet. Chat, catch animals, or get points to level up!"
-    elif kind == "points":
-        await points_leaderboard.callback(interaction, None)  # the podium picture from /points leaderboard
-        return
+        empty = "Nobody has any XP yet. Chat or catch animals to level up!"
     elif kind in ("messages", "voice"):
         column = "messages" if kind == "messages" else "voice_seconds"
         show = (lambda n: f"**{n:,}** message{'' if n == 1 else 's'}") if kind == "messages" else (lambda n: f"**{voice_text(n)}**")
@@ -1500,7 +1078,6 @@ async def build_profile_card(guild: discord.Guild, member: discord.Member, small
     prof = bot.db.profile(gid, uid)
     caught = bot.db.collection(gid, uid)
     level, into, need = level_info(bot.db.xp(gid, uid))
-    points_cfg = bot.db.points_config(gid)
     fav = prof.favorite
     try:
         avatar = await member.display_avatar.replace(size=256, static_format="png").read()
@@ -1512,7 +1089,7 @@ async def build_profile_card(guild: discord.Guild, member: discord.Member, small
         level=level, xp_into_level=into, xp_for_level=need, level_rank=bot.db.level_rank(gid, uid),
         animals=sum(caught.values()),
         catch_score=sum(RARITY_LOOKUP[k].points * n for k, n in caught.items() if k in RARITY_LOOKUP),
-        points=bot.db.points_balance(gid, uid), points_name=points_cfg.name,
+        total_xp=bot.db.xp(gid, uid),
         fastest=bot.db.fastest(gid, uid),
         dex_found=sum(1 for k in caught if k in RARITY_LOOKUP), dex_total=DEX_TOTAL,
         favorite=(fav.name, fav.tier.label, fav.color, fav.sprite) if fav else None,
@@ -1836,7 +1413,7 @@ async def levels_settings(interaction: discord.Interaction, chat_xp: bool | None
     embed.add_field(name="Level-up messages", value=where)
     rewards = bot.db.level_rewards(interaction.guild_id)
     embed.add_field(name="Level roles", value="\n".join(f"Level {lvl}: <@&{rid}>" for rid, lvl in rewards) or "None", inline=False)
-    embed.set_footer(text="XP: chatting 15-25/min  ·  catching 10-250 by rarity  ·  10 per point received")
+    embed.set_footer(text="XP: chatting 15-25/min  ·  catching 10-300 by rarity")
     await interaction.response.send_message(("✅ Saved!" if changes else ""), embed=embed, ephemeral=True)
 
 
@@ -1897,33 +1474,24 @@ async def help_cmd(interaction: discord.Interaction):
     embed = discord.Embed(
         title="🐾 Leashbot",
         description=f"Wild animals appear in this server. Be the first to type the catch word: {words}.\n"
-                    "Catching, chatting and getting points all give **XP** to level up.",
+                    "Catching animals and chatting give **XP** to level up.",
         color=DEFAULT_ACCENT,
     )
-    embed.add_field(name="🐾 Catching", value="`/collection` your animals\n`/dex` every animal and its chance\n`/leaderboard` catches, levels, points, messages, voice", inline=True)
+    embed.add_field(name="🐾 Catching", value="`/collection` your animals\n`/dex` every animal and its chance\n`/leaderboard` catches, levels, messages, voice", inline=True)
     embed.add_field(name="🪪 Profile", value="`/profile` your hub: cards, collection, customize\n`/rank` small card\n`/customize` menus for theme, colour, favorite, bio\n`/levels rewards list` what levels unlock\n`/serverstats` server activity", inline=True)
-    embed.add_field(name="⭐ Points", value="`/points give` thank someone\n`/points balance` your points card\n`/points leaderboard`\n"
-                                           "`/points history`\n`/shop` spend points\n`/points season info`", inline=True)
-    embed.add_field(name="🛠️ Admins", value="`/setup` `/stop` `/forcespawn`\n`/points config` `/points rewards`\n"
-                                           "`/levels settings` `/levels rewards` `/levels set`", inline=False)
-    embed.add_field(name="🧑‍💼 Admins & Points Managers", value="`/points add` `/points remove`\n`/shop-manage add|remove|purchases`\n"
-                                                             "`/points bonus start|stop` `/points season end` `/points recap`", inline=False)
+    embed.add_field(name="🛠️ Admins", value="`/setup` `/stop` `/forcespawn`\n`/levels settings` `/levels rewards` `/levels set`", inline=False)
     if bot.user:
         embed.set_thumbnail(url=bot.user.display_avatar.url)
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 # --------------------------------------------------------------------------- #
-# /points commands (a general points system: give points for anything)
+# /owner: only for the bot's owner
 # --------------------------------------------------------------------------- #
-points_group = app_commands.Group(name="points", description="Give each other points", guild_only=True)
-config_group = app_commands.Group(name="config", description="Points settings (admins)", parent=points_group)
-rewards_group = app_commands.Group(name="rewards", description="Roles people get at a number of points", parent=points_group)
-bonus_group = app_commands.Group(name="bonus", description="Bonus events: everyone gets 2x or 3x points for a while", parent=points_group)
-season_group = app_commands.Group(name="season", description="Seasons: points reset, winners get a badge", parent=points_group)
+owner_group = app_commands.Group(name="owner", description="Bot owner tools", guild_only=True,
+                                 default_permissions=discord.Permissions(administrator=True))
 
 
-# ----- helpers: who may do what, avatars, the log channel ----- #
 async def is_bot_owner(user: discord.abc.User) -> bool:
     """The bot's owner in the Developer Portal (or a team member), or anyone in OWNER_IDS."""
     if user.id in OWNER_IDS:
@@ -1932,474 +1500,6 @@ async def is_bot_owner(user: discord.abc.User) -> bool:
         return await bot.is_owner(user)
     except Exception:
         return False
-
-
-async def require_manager(interaction: discord.Interaction) -> bool:
-    """Admins (Manage Server), the Points Manager role, or the bot owner."""
-    user = interaction.user
-    cfg = bot.db.points_config(interaction.guild_id)
-    if user.guild_permissions.manage_guild or (cfg.manager_role_id and any(r.id == cfg.manager_role_id for r in user.roles)) \
-            or await is_bot_owner(user):
-        return True
-    who = f"admins and the <@&{cfg.manager_role_id}> role" if cfg.manager_role_id else "admins (Manage Server)"
-    await interaction.response.send_message(f"Only {who} can do that.", ephemeral=True,
-                                            allowed_mentions=discord.AllowedMentions.none())
-    return False
-
-
-_avatar_cache: dict[str, bytes] = {}
-
-
-async def avatar_of(user: discord.abc.User | None) -> bytes | None:
-    if user is None:
-        return None
-    asset = user.display_avatar.replace(size=128, static_format="png")
-    key = str(asset.url)
-    if key not in _avatar_cache:
-        try:
-            _avatar_cache[key] = await asset.read()
-        except Exception:
-            return None
-        if len(_avatar_cache) > 300:  # keep memory small
-            _avatar_cache.pop(next(iter(_avatar_cache)))
-    return _avatar_cache[key]
-
-
-async def find_user(guild: discord.Guild, user_id: int) -> discord.abc.User | None:
-    user = guild.get_member(user_id) or bot.get_user(user_id)
-    if user is None:
-        try:
-            user = await bot.fetch_user(user_id)
-        except discord.HTTPException:
-            return None
-    return user
-
-
-async def person(guild: discord.Guild, user_id: int, value: str = "") -> Person:
-    user = await find_user(guild, user_id)
-    name = user.display_name if user else "Someone who left"
-    return Person(name, await avatar_of(user), value)
-
-
-async def log_event(guild: discord.Guild, text: str, color: int = 0x607D8B, actor: discord.abc.User | None = None):
-    """Posts to the server's points log channel, if it has one."""
-    cfg = bot.db.points_config(guild.id)
-    channel = guild.get_channel(cfg.log_channel_id) if cfg.log_channel_id else None
-    if channel is None:
-        return
-    embed = discord.Embed(description=text, color=color, timestamp=datetime.now(timezone.utc))
-    if actor:
-        embed.set_author(name=actor.display_name, icon_url=actor.display_avatar.url)
-    try:
-        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException:
-        log.warning("Can't post in the log channel of %s", guild.name)
-
-
-def ago(timestamp: float) -> str:
-    seconds = max(0, time.time() - timestamp)
-    for size, unit in ((86400 * 7, "w"), (86400, "d"), (3600, "h"), (60, "m")):
-        if seconds >= size:
-            return f"{int(seconds // size)}{unit} ago"
-    return "just now"
-
-
-def png_file(png: bytes, name: str) -> discord.File:
-    return discord.File(io.BytesIO(png), filename=name)
-
-
-async def give_points(guild: discord.Guild, giver: discord.Member, target: discord.Member, amount: int,
-                      kind: str, reason: str | None) -> tuple[int, int, list[discord.Role]]:
-    """Gives points (with the bonus event, if one is on). Returns (bonus multiplier, new balance, new roles)."""
-    cfg = bot.db.points_config(guild.id)
-    multiplier = cfg.bonus_active()
-    _, balance = bot.db.change_points(guild.id, giver.id, target.id, amount, kind, reason)
-    if multiplier > 1:  # the extra is saved separately, so it doesn't count against the giver's daily limit
-        _, balance = bot.db.change_points(guild.id, giver.id, target.id, amount * (multiplier - 1), "bonus", reason)
-    new_roles = await bot.update_reward_roles(guild, target.id, balance)
-    return multiplier, balance, new_roles
-
-
-# ----- /points give ----- #
-@points_group.command(name="give", description="Give someone points")
-@app_commands.describe(user="Who gets the points", amount="How many (default 1)", reason="Why? (optional)")
-async def points_give(interaction: discord.Interaction, user: discord.Member,
-                      amount: app_commands.Range[int, 1, 1000] = 1, reason: app_commands.Range[str, 1, 200] | None = None):
-    problem = bot.check_give(interaction.guild_id, interaction.user, user, amount)
-    if problem:
-        await interaction.response.send_message(problem, ephemeral=True)
-        return
-    await interaction.response.defer()
-    cfg = bot.db.points_config(interaction.guild_id)
-    multiplier, balance, new_roles = await give_points(interaction.guild, interaction.user, user, amount, "give", reason)
-    total = amount * multiplier
-
-    lines = [f"**{interaction.user.display_name}** gave **{total} {cfg.emoji} {cfg.name}** to {user.mention}"
-             + (f"  ·  🔥 {multiplier}x bonus!" if multiplier > 1 else "")]
-    if reason:
-        lines.append(f"> {reason}")
-    if new_roles:
-        lines.append(roles_text(new_roles).strip())
-    embed = discord.Embed(description="\n".join(lines), color=0xFFC83D if total >= 5 or multiplier > 1 else 0x5865F2)
-    giver_p, receiver_p = await asyncio.gather(person(interaction.guild, interaction.user.id), person(interaction.guild, user.id))
-    png = await asyncio.to_thread(render_give, giver_p, receiver_p, amount, cfg.name, multiplier, total >= 5 or multiplier > 1)
-    embed.set_image(url="attachment://give.png")
-    embed.set_footer(text=f"{user.display_name} now has {balance:,} {cfg.name}  ·  "
-                          f"you can give {bot.points_left_today(interaction.guild_id, interaction.user.id)} more today")
-    await interaction.followup.send(content=user.mention, embed=embed, file=png_file(png, "give.png"),
-                                    allowed_mentions=discord.AllowedMentions(users=[user]))
-    await bot.grant_xp(interaction.guild, user.id, total * XP_PER_POINT, interaction.channel)
-
-
-# ----- /points balance: the points card ----- #
-async def build_points_card(guild: discord.Guild, member: discord.Member) -> discord.File:
-    gid, uid = guild.id, member.id
-    cfg = bot.db.points_config(gid)
-    prof = bot.db.profile(gid, uid)
-    balance = bot.db.points_balance(gid, uid)
-    week = time.time() - 7 * 86400
-    earned, spent = bot.db.points_all_time(gid, uid)
-    next_reward = next(((rid, t) for rid, t in bot.db.reward_roles(gid) if t > balance), None)
-    role = guild.get_role(next_reward[0]) if next_reward else None
-    data = PointsCardData(
-        display_name=member.display_name, username=member.name, avatar=await avatar_of(member),
-        accent=prof.color, theme=prof.theme, balance=balance, points_name=cfg.name,
-        rank=bot.db.points_rank(gid, uid),
-        received_week=bot.db.points_received_since(gid, uid, week),
-        given_week=bot.db.points_given_since(gid, uid, week),
-        all_time=earned, spent=spent, daily=bot.db.points_daily(gid, uid, 30),
-        days_labels=(short_date(utc_today() - timedelta(days=29)), "Today"),
-        next_reward=(role.name if role else "a role", next_reward[1]) if next_reward else None,
-        badges=bot.db.season_badges(gid, uid), bonus=cfg.bonus_active(),
-    )
-    return png_file(await asyncio.to_thread(render_points_card, data), "points.png")
-
-
-@points_group.command(name="balance", description="Your points card: balance, rank, rewards and badges")
-async def points_balance(interaction: discord.Interaction, user: discord.Member | None = None):
-    user = user or interaction.user
-    if user.bot:
-        await interaction.response.send_message("Bots don't have points. 🤖", ephemeral=True)
-        return
-    await interaction.response.defer()
-    cfg = bot.db.points_config(interaction.guild_id)
-    text = None
-    if user == interaction.user:
-        text = f"You can still give **{bot.points_left_today(interaction.guild_id, user.id)}** {cfg.emoji} {cfg.name} today."
-    await interaction.followup.send(content=text, file=await build_points_card(interaction.guild, user))
-
-
-# ----- /points leaderboard: the podium ----- #
-async def podium_file(guild: discord.Guild, rows: list[tuple[int, int]], title: str, subtitle: str,
-                      me: str | None, unit: str) -> discord.File:
-    people = await asyncio.gather(*(person(guild, uid, f"{pts:,} {unit}") for uid, pts in rows[:10]))
-    png = await asyncio.to_thread(render_podium, title, subtitle, list(people), me)
-    return png_file(png, "leaderboard.png")
-
-
-@points_group.command(name="leaderboard", description="Who has the most points")
-@app_commands.describe(period="All time (current balances), or points received in the last 7 or 30 days")
-@app_commands.choices(period=[
-    app_commands.Choice(name="This season (balances)", value=0),
-    app_commands.Choice(name="Last 7 days", value=7),
-    app_commands.Choice(name="Last 30 days", value=30),
-])
-async def points_leaderboard(interaction: discord.Interaction, period: app_commands.Choice[int] | None = None):
-    days = period.value if period else 0
-    gid = interaction.guild_id
-    cfg = bot.db.points_config(gid)
-    board = bot.db.points_leaderboard(gid, time.time() - days * 86400 if days else None, limit=1000)
-    if not board:
-        await interaction.response.send_message(f"Nobody has any {cfg.name} yet! Use `/points give` to start.")
-        return
-    await interaction.response.defer()
-    mine = next(((i, pts) for i, (uid, pts) in enumerate(board) if uid == interaction.user.id), None)
-    me = f"You: #{mine[0] + 1}  ·  {mine[1]:,} {cfg.name}" if mine else f"You're not on this board yet"
-    if mine and mine[0] < 10:
-        me = None  # already on the picture
-    subtitle = (f"Last {days} days" if days else f"Season {cfg.season}") + f"  ·  {interaction.guild.name}"
-    await interaction.followup.send(file=await podium_file(interaction.guild, board, f"Top {cfg.name}", subtitle, me, cfg.name))
-
-
-# ----- /points history: the timeline ----- #
-@points_group.command(name="history", description="The last 10 points given or received")
-async def points_history(interaction: discord.Interaction, user: discord.Member | None = None):
-    user = user or interaction.user
-    gid = interaction.guild_id
-    cfg = bot.db.points_config(gid)
-    rows = [r for r in bot.db.points_history(gid, user.id, limit=20)
-            if not (r["kind"] == "bonus" and r["to_id"] != user.id)][:10]  # a giver's bonus isn't their change
-    if not rows:
-        await interaction.response.send_message(f"No {cfg.name} history for {user.display_name} yet.", ephemeral=True)
-        return
-    await interaction.response.defer()
-    entries = []
-    for r in rows:
-        received = r["to_id"] == user.id
-        other_id = r["from_id"] if received else r["to_id"]
-        other = await person(interaction.guild, other_id)
-        amount, reason = r["amount"], r["reason"] or ""
-        if r["kind"] == "shop":
-            kind, text, other, reason = "shop", f"bought {r['reason']}", await person(interaction.guild, user.id), ""
-        elif r["kind"] == "admin":
-            kind, text = "admin", f"{'added' if amount > 0 else 'removed'} by {other.name}"
-        elif r["kind"] == "bonus":
-            kind, text, reason = "bonus", f"bonus event, from {other.name}", ""
-        elif received:
-            kind, text = "in", f"from {other.name}" + (" (reaction)" if r["kind"] == "react" else "")
-        else:
-            kind, text, amount = "out", f"to {other.name}" + (" (reaction)" if r["kind"] == "react" else ""), -amount
-        if r["kind"] == "react":
-            reason = ""
-        entries.append(HistoryRow(kind, other, amount, text, reason, ago(r["created_at"])))
-    title = f"{user.display_name}'s {cfg.name} history"
-    subtitle = f"Balance: {bot.db.points_balance(gid, user.id):,} {cfg.name}  ·  last {len(entries)} changes"
-    png = await asyncio.to_thread(render_history, title, subtitle, entries, bot.db.profile(gid, user.id).color)
-    await interaction.followup.send(file=png_file(png, "history.png"))
-
-
-# ----- managers: add / remove ----- #
-@points_group.command(name="add", description="Add points to someone (admins and Points Managers)")
-async def points_add(interaction: discord.Interaction, user: discord.Member,
-                     amount: app_commands.Range[int, 1, 1_000_000], reason: str | None = None):
-    if not await require_manager(interaction):
-        return
-    cfg = bot.db.points_config(interaction.guild_id)
-    _, balance = bot.db.change_points(interaction.guild_id, interaction.user.id, user.id, amount, "admin", reason)
-    new_roles = await bot.update_reward_roles(interaction.guild, user.id, balance)
-    await interaction.response.send_message(
-        f"Added {cfg.fmt(amount)} to {user.mention}. They now have {cfg.fmt(balance)}." + roles_text(new_roles),
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    await log_event(interaction.guild, f"➕ Added **{amount:,}** {cfg.name} to {user.mention} (now {balance:,})"
-                    + (f"\n> {reason}" if reason else ""), 0x3ED06E, interaction.user)
-
-
-@points_group.command(name="remove", description="Take points away from someone (admins and Points Managers)")
-async def points_remove(interaction: discord.Interaction, user: discord.Member,
-                        amount: app_commands.Range[int, 1, 1_000_000], reason: str | None = None):
-    if not await require_manager(interaction):
-        return
-    cfg = bot.db.points_config(interaction.guild_id)
-    changed, balance = bot.db.change_points(interaction.guild_id, interaction.user.id, user.id, -amount, "admin", reason)
-    await interaction.response.send_message(
-        f"Removed {cfg.fmt(-changed)} from {user.mention}. They now have {cfg.fmt(balance)}.",
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    await log_event(interaction.guild, f"➖ Removed **{-changed:,}** {cfg.name} from {user.mention} (now {balance:,})"
-                    + (f"\n> {reason}" if reason else ""), 0xFF6B6B, interaction.user)
-
-
-# ----- settings ----- #
-def channel_text(channel_id: int | None) -> str:
-    return f"<#{channel_id}>" if channel_id else "Off"
-
-
-@config_group.command(name="show", description="See the current points settings")
-async def config_show(interaction: discord.Interaction):
-    cfg = bot.db.points_config(interaction.guild_id)
-    embed = discord.Embed(title="⚙️ Points settings", color=0x607D8B)
-    embed.add_field(name="Name", value=f"{cfg.emoji} {cfg.name}")
-    embed.add_field(name="Daily giving limit", value=str(cfg.daily_limit))
-    embed.add_field(name="Cooldown per person", value=f"{cfg.cooldown_sec // 60} min")
-    embed.add_field(name="Who can give", value=f"<@&{cfg.giver_role_id}> and admins" if cfg.giver_role_id else "Everyone")
-    embed.add_field(name="Give by reacting", value=f"On (react with {cfg.emoji})" if cfg.reactions_on else "Off")
-    embed.add_field(name="Points Managers", value=f"<@&{cfg.manager_role_id}>" if cfg.manager_role_id else "Only admins")
-    embed.add_field(name="Log channel", value=channel_text(cfg.log_channel_id))
-    embed.add_field(name="Weekly recap", value=channel_text(cfg.recap_channel_id))
-    embed.add_field(name="Seasons", value=f"Season {cfg.season}" + (", ends every month" if cfg.monthly_seasons else ", ended by hand"))
-    bonus = cfg.bonus_active()
-    embed.add_field(name="Bonus event", value=f"🔥 {bonus}x until <t:{int(cfg.bonus_until)}:f>" if bonus > 1 else "None")
-    rewards = bot.db.reward_roles(interaction.guild_id)
-    embed.add_field(name="Reward roles", value="\n".join(f"<@&{rid}> at {t}" for rid, t in rewards) or "None", inline=False)
-    await interaction.response.send_message(embed=embed, ephemeral=True)
-
-
-@config_group.command(name="set", description="Change points settings (admins). Only fill in what you want to change.")
-@app_commands.describe(
-    name="What the points are called, e.g. karma, coins, rep",
-    emoji="Shown next to amounts; reacting with it gives 1 point",
-    daily_limit="How many points one person can give per day",
-    cooldown_minutes="Minutes before you can give to the same person again",
-    giver_role="Only this role (and admins) can give points",
-    everyone_can_give="Set to True to let everyone give again (removes the giver role)",
-    reactions="Whether reacting with the emoji gives points",
-    manager_role="Points Managers: may add/remove points and run the shop, bonus events and seasons",
-    log_channel="Where admin actions and shop purchases are posted",
-    recap_channel="Where the weekly recap (Mondays) and season results are posted",
-    monthly_seasons="End the season automatically on the 1st of every month",
-    turn_off="Remove one of these settings",
-)
-@app_commands.choices(turn_off=[
-    app_commands.Choice(name="Points Manager role", value="manager_role_id"),
-    app_commands.Choice(name="Log channel", value="log_channel_id"),
-    app_commands.Choice(name="Weekly recap", value="recap_channel_id"),
-    app_commands.Choice(name="Giver role (everyone can give)", value="giver_role_id"),
-])
-async def config_set(
-    interaction: discord.Interaction,
-    name: app_commands.Range[str, 1, 32] | None = None,
-    emoji: app_commands.Range[str, 1, 64] | None = None,
-    daily_limit: app_commands.Range[int, 1, 1000] | None = None,
-    cooldown_minutes: app_commands.Range[int, 0, 10080] | None = None,
-    giver_role: discord.Role | None = None,
-    everyone_can_give: bool | None = None,
-    reactions: bool | None = None,
-    manager_role: discord.Role | None = None,
-    log_channel: discord.TextChannel | None = None,
-    recap_channel: discord.TextChannel | None = None,
-    monthly_seasons: bool | None = None,
-    turn_off: app_commands.Choice[str] | None = None,
-):
-    if not await require_admin(interaction):
-        return
-    changes = {}
-    if name is not None:
-        changes["name"] = name.strip()
-    if emoji is not None:
-        changes["emoji"] = emoji.strip()
-    if daily_limit is not None:
-        changes["daily_limit"] = daily_limit
-    if cooldown_minutes is not None:
-        changes["cooldown_sec"] = cooldown_minutes * 60
-    if giver_role is not None:
-        changes["giver_role_id"] = giver_role.id
-    if everyone_can_give:
-        changes["giver_role_id"] = None
-    if reactions is not None:
-        changes["reactions_on"] = int(reactions)
-    if manager_role is not None:
-        changes["manager_role_id"] = manager_role.id
-    if log_channel is not None:
-        changes["log_channel_id"] = log_channel.id
-    if recap_channel is not None:
-        changes["recap_channel_id"] = recap_channel.id
-    if monthly_seasons is not None:
-        changes["monthly_seasons"] = int(monthly_seasons)
-        if monthly_seasons and not bot.db.points_config(interaction.guild_id).season_started:
-            changes["season_started"] = time.time()
-    if turn_off is not None:
-        changes[turn_off.value] = None
-    if not changes:
-        await interaction.response.send_message("Nothing to change: fill in at least one option.", ephemeral=True)
-        return
-    bot.db.set_points_config(interaction.guild_id, **changes)
-    await interaction.response.send_message("✅ Saved! See everything with `/points config show`.", ephemeral=True)
-    nice = ", ".join(k.replace("_id", "").replace("_", " ") for k in changes if k != "season_started")
-    await log_event(interaction.guild, f"⚙️ Changed points settings: {nice}", actor=interaction.user)
-
-
-# ----- reward roles ----- #
-def role_problem(guild: discord.Guild, role: discord.Role) -> str | None:
-    me = guild.me
-    if not me.guild_permissions.manage_roles or role >= me.top_role or role.managed:
-        return (f"I can't hand out {role.mention}. I need the **Manage Roles** permission, and my own role must be "
-                "**above** it in Server Settings → Roles.")
-    return None
-
-
-@rewards_group.command(name="add", description="Give a role automatically at a number of points (admins)")
-async def rewards_add(interaction: discord.Interaction, role: discord.Role, points: app_commands.Range[int, 1, 1_000_000]):
-    if not await require_admin(interaction):
-        return
-    problem = role_problem(interaction.guild, role)
-    if problem:
-        await interaction.response.send_message(problem, ephemeral=True)
-        return
-    bot.db.set_reward_role(interaction.guild_id, role.id, points)
-    cfg = bot.db.points_config(interaction.guild_id)
-    await interaction.response.send_message(f"🎖️ People now get {role.mention} at {cfg.fmt(points)}.", ephemeral=True)
-    await log_event(interaction.guild, f"🎖️ Reward role {role.mention} at {points:,} {cfg.name}", actor=interaction.user)
-
-
-@rewards_group.command(name="remove", description="Stop giving a role for points (admins)")
-async def rewards_remove(interaction: discord.Interaction, role: discord.Role):
-    if not await require_admin(interaction):
-        return
-    removed = bot.db.remove_reward_role(interaction.guild_id, role.id)
-    msg = f"{role.mention} is no longer a reward. (People who have it keep it.)" if removed else f"{role.mention} wasn't a reward role."
-    await interaction.response.send_message(msg, ephemeral=True)
-    if removed:
-        await log_event(interaction.guild, f"🎖️ {role.mention} is no longer a reward role", actor=interaction.user)
-
-
-@rewards_group.command(name="list", description="See which roles you can earn with points")
-async def rewards_list(interaction: discord.Interaction):
-    cfg = bot.db.points_config(interaction.guild_id)
-    rewards = bot.db.reward_roles(interaction.guild_id)
-    if not rewards:
-        await interaction.response.send_message("There are no reward roles yet.", ephemeral=True)
-        return
-    balance = bot.db.points_balance(interaction.guild_id, interaction.user.id)
-    lines = [f"{'✅' if balance >= t else '🔒'} <@&{rid}> — {cfg.fmt(t)}" for rid, t in rewards]
-    embed = discord.Embed(title="🎖️ Reward roles", description="\n".join(lines), color=0xFFC83D)
-    embed.set_footer(text=f"You have {balance:,} {cfg.name}")
-    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-
-
-# ----- bonus events ----- #
-@bonus_group.command(name="start", description="Start a bonus event: every point given counts 2x or 3x (managers)")
-@app_commands.describe(multiplier="How much extra", hours="How long it lasts (1 to 168 hours)")
-@app_commands.choices(multiplier=[app_commands.Choice(name="2x points", value=2), app_commands.Choice(name="3x points", value=3)])
-async def bonus_start(interaction: discord.Interaction, multiplier: app_commands.Choice[int],
-                      hours: app_commands.Range[int, 1, 168] = 24):
-    if not await require_manager(interaction):
-        return
-    until = time.time() + hours * 3600
-    bot.db.set_points_config(interaction.guild_id, bonus_multiplier=multiplier.value, bonus_until=until)
-    cfg = bot.db.points_config(interaction.guild_id)
-    embed = discord.Embed(
-        title=f"🔥 {multiplier.value}x {cfg.name} event!",
-        description=f"Every {cfg.emoji} given counts **{multiplier.value} times** until <t:{int(until)}:f> (<t:{int(until)}:R>).\n"
-                    f"Thank someone with `/points give` or react with {cfg.emoji}!",
-        color=0xFF9F43)
-    await interaction.response.send_message(embed=embed)
-    await log_event(interaction.guild, f"🔥 Started a {multiplier.value}x bonus for {hours}h", 0xFF9F43, interaction.user)
-
-
-@bonus_group.command(name="stop", description="End the bonus event now (managers)")
-async def bonus_stop(interaction: discord.Interaction):
-    if not await require_manager(interaction):
-        return
-    if bot.db.points_config(interaction.guild_id).bonus_active() == 1:
-        await interaction.response.send_message("There's no bonus event running.", ephemeral=True)
-        return
-    bot.db.set_points_config(interaction.guild_id, bonus_multiplier=1, bonus_until=0)
-    await interaction.response.send_message("The bonus event has ended. Points count normally again.")
-    await log_event(interaction.guild, "🔥 Stopped the bonus event", 0xFF9F43, interaction.user)
-
-
-# ----- seasons ----- #
-async def season_announcement(guild: discord.Guild, season: int, top: list[tuple[int, int]]) -> dict:
-    cfg = bot.db.points_config(guild.id)
-    medals = "\n".join(f"{MEDALS[i]} <@{uid}>  ·  {pts:,} {cfg.name}" for i, (uid, pts) in enumerate(top)) or "Nobody had points."
-    embed = discord.Embed(
-        title=f"🏆 Season {season} is over!",
-        description=f"{medals}\n\nThe winners get a **Season {season}** badge on their points card. "
-                    f"Everyone starts **Season {season + 1}** at 0. Good luck!",
-        color=0xFFC83D)
-    if not top:
-        return {"embed": embed}
-    embed.set_image(url="attachment://leaderboard.png")
-    file = await podium_file(guild, top, f"Season {season} winners", guild.name, None, cfg.name)
-    return {"embed": embed, "file": file}
-
-
-async def finish_season(guild: discord.Guild, channel: discord.abc.Messageable | None, actor: discord.abc.User | None):
-    season, top = bot.db.end_season(guild.id)
-    cfg = bot.db.points_config(guild.id)
-    targets = []
-    if channel is not None:
-        targets.append(channel)
-    recap = guild.get_channel(cfg.recap_channel_id) if cfg.recap_channel_id else None
-    if recap and recap not in targets:
-        targets.append(recap)
-    for target in targets:
-        try:
-            await target.send(**await season_announcement(guild, season, top), allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            pass
-    await log_event(guild, f"🏆 Season {season} ended; season {season + 1} started", 0xFFC83D, actor)
 
 
 class ConfirmView(discord.ui.View):
@@ -2425,270 +1525,6 @@ class ConfirmView(discord.ui.View):
         await interaction.response.edit_message(content="Cancelled, nothing changed.", view=None)
 
 
-@season_group.command(name="info", description="The current season and past winners")
-async def season_info(interaction: discord.Interaction):
-    cfg = bot.db.points_config(interaction.guild_id)
-    lines = [f"We're in **Season {cfg.season}**" + (f", started <t:{int(cfg.season_started)}:D>." if cfg.season_started else ".")]
-    lines.append("It ends automatically on the 1st of the month." if cfg.monthly_seasons else "An admin ends it with `/points season end`.")
-    embed = discord.Embed(title="🏆 Seasons", description="\n".join(lines), color=0xFFC83D)
-    for season, top in bot.db.season_results(interaction.guild_id):
-        embed.add_field(name=f"Season {season}", value="\n".join(
-            f"{MEDALS[i]} <@{uid}>  ·  {pts:,}" for i, (uid, pts) in enumerate(top)), inline=True)
-    await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-
-
-@season_group.command(name="end", description="End the season: save the top 3, reset everyone's points to 0 (managers)")
-async def season_end(interaction: discord.Interaction):
-    if not await require_manager(interaction):
-        return
-    cfg = bot.db.points_config(interaction.guild_id)
-
-    async def yes(i: discord.Interaction):
-        await finish_season(i.guild, i.channel, i.user)
-        await i.edit_original_response(content=f"✅ Season {cfg.season} ended.")
-    await interaction.response.send_message(
-        f"End **Season {cfg.season}**? The top 3 get a badge, and **everyone's {cfg.name} balance goes back to 0**. "
-        f"All-time totals stay. This can't be undone.",
-        view=ConfirmView(interaction.user.id, yes, f"End season {cfg.season}"), ephemeral=True)
-
-
-# ----- weekly recap ----- #
-async def build_recap(guild: discord.Guild) -> dict:
-    cfg = bot.db.points_config(guild.id)
-    since = time.time() - 7 * 86400
-    summary = bot.db.points_week_summary(guild.id, since)
-    start = utc_today() - timedelta(days=7)
-    embed = discord.Embed(title=f"📅 Weekly {cfg.name} recap", color=0xFFC83D)
-    if not summary["total"]:
-        embed.description = f"A quiet week: nobody gave any {cfg.name}. Thank someone with `/points give`! {cfg.emoji}"
-        return {"embed": embed}
-    embed.description = (f"**{summary['total']:,}** {cfg.emoji} {cfg.name} given by **{summary['givers']}** "
-                         f"{'person' if summary['givers'] == 1 else 'people'} to **{summary['receivers']}**.")
-    givers = bot.db.points_givers(guild.id, since)
-    if givers:
-        embed.add_field(name="💝 Most generous", value="\n".join(
-            f"{MEDALS[i]} <@{uid}>  ·  gave {n:,}" for i, (uid, n) in enumerate(givers)), inline=True)
-    best = summary["highlight"]
-    if best:
-        embed.add_field(name="⭐ Highlight", value=f"<@{best['from_id']}> → <@{best['to_id']}> (+{best['amount']})\n> {best['reason']}",
-                        inline=True)
-    board = bot.db.points_leaderboard(guild.id, since)
-    embed.set_image(url="attachment://leaderboard.png")
-    file = await podium_file(guild, board, f"This week's top {cfg.name}", f"{short_date(start)} to {short_date(utc_today())}",
-                             None, cfg.name)
-    return {"embed": embed, "file": file}
-
-
-@points_group.command(name="recap", description="Post the weekly recap here right now (managers)")
-async def points_recap(interaction: discord.Interaction):
-    if not await require_manager(interaction):
-        return
-    await interaction.response.defer()
-    await interaction.followup.send(**await build_recap(interaction.guild), allowed_mentions=discord.AllowedMentions.none())
-
-
-bot.tree.add_command(points_group)
-
-
-# --------------------------------------------------------------------------- #
-# /shop: spend points
-# --------------------------------------------------------------------------- #
-def item_line(item, cfg: PointsConfig) -> str:
-    parts = [item["description"] or ""]
-    if item["role_id"]:
-        parts.append(f"🎖️ Gives <@&{item['role_id']}>")
-    if item["stock"] is not None:
-        parts.append("❌ Sold out" if item["stock"] <= 0 else f"📦 {item['stock']} left")
-    return "\n".join(x for x in parts if x) or "​"
-
-
-class ShopView(discord.ui.View):
-    """The shop: a menu to pick an item, then a Buy button. Only visible to the person who opened it."""
-
-    def __init__(self, member: discord.Member):
-        super().__init__(timeout=300)
-        self.member = member
-        self.item_id: int | None = None
-
-    def page(self) -> discord.Embed:
-        gid = self.member.guild.id
-        cfg = bot.db.points_config(gid)
-        balance = bot.db.points_balance(gid, self.member.id)
-        items = bot.db.shop_items(gid)
-        self.clear_items()
-        if self.item_id is not None:
-            item = bot.db.shop_item(gid, self.item_id)
-            if item is None:
-                self.item_id = None
-                return self.page()
-            embed = discord.Embed(title=f"{item['emoji'] or '🛍️'} {item['name']}", description=item_line(item, cfg), color=0xB16BFF)
-            embed.add_field(name="Price", value=cfg.fmt(item["price"]))
-            embed.add_field(name="You have", value=cfg.fmt(balance))
-            problem = self.problem(item, balance, cfg)
-            if problem:
-                embed.add_field(name="​", value=f"⚠️ {problem}", inline=False)
-            buy = discord.ui.Button(label=f"Buy for {item['price']:,}", emoji="🛒", style=discord.ButtonStyle.success,
-                                    disabled=problem is not None)
-            buy.callback = self.buy
-            back = discord.ui.Button(label="Back", style=discord.ButtonStyle.secondary)
-            back.callback = self.back
-            self.add_item(buy)
-            self.add_item(back)
-            return embed
-        embed = discord.Embed(title=f"🛍️ {self.member.guild.name} shop",
-                              description=f"You have {cfg.fmt(balance)}. Pick something from the menu below.", color=0xB16BFF)
-        if not items:
-            embed.description = "The shop is empty. Admins and Points Managers can add things with `/shop-manage add`."
-            return embed
-        for item in items[:25]:
-            embed.add_field(name=f"{item['emoji'] or '🛍️'} {item['name']}  ·  {item['price']:,} {cfg.emoji}",
-                            value=item_line(item, cfg), inline=False)
-        menu = discord.ui.Select(placeholder="🛒 Pick an item", options=[
-            discord.SelectOption(label=item["name"][:100], value=str(item["id"]), emoji=item["emoji"] or "🛍️",
-                                 description=f"{item['price']:,} {cfg.name}" + ("  ·  sold out" if item["stock"] is not None and item["stock"] <= 0 else ""))
-            for item in items[:25]
-        ])
-        menu.callback = self.pick
-        self.add_item(menu)
-        return embed
-
-    def problem(self, item, balance: int, cfg: PointsConfig) -> str | None:
-        if item["stock"] is not None and item["stock"] <= 0:
-            return "Sold out."
-        if item["role_id"] and any(r.id == item["role_id"] for r in self.member.roles):
-            return "You already have this role."
-        if balance < item["price"]:
-            return f"You need {item['price'] - balance:,} more {cfg.name}."
-        return None
-
-    async def pick(self, interaction: discord.Interaction):
-        self.item_id = int(interaction.data["values"][0])
-        await interaction.response.edit_message(embed=self.page(), view=self)
-
-    async def back(self, interaction: discord.Interaction):
-        self.item_id = None
-        await interaction.response.edit_message(embed=self.page(), view=self)
-
-    async def buy(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        cfg = bot.db.points_config(guild.id)
-        item = bot.db.shop_item(guild.id, self.item_id)
-        balance = bot.db.points_balance(guild.id, self.member.id)
-        problem = "This item is gone." if item is None else self.problem(item, balance, cfg)
-        if problem:
-            await interaction.response.edit_message(content=f"⚠️ {problem}", embed=self.page(), view=self)
-            return
-        role = guild.get_role(item["role_id"]) if item["role_id"] else None
-        if item["role_id"] and (role is None or role_problem(guild, role)):
-            await interaction.response.edit_message(
-                content="⚠️ I can't give that role right now, so nothing was bought. Tell an admin.", embed=self.page(), view=self)
-            return
-        balance = bot.db.buy(guild.id, self.member.id, item)
-        if role:
-            try:
-                await self.member.add_roles(role, reason=f"Bought in the shop for {item['price']} {cfg.name}")
-            except discord.HTTPException:
-                bot.db.change_points(guild.id, self.member.id, self.member.id, item["price"], "admin", f"refund: {item['name']}")
-                await interaction.response.edit_message(content="⚠️ I couldn't give the role, so you got your points back.",
-                                                        embed=self.page(), view=self)
-                return
-        self.item_id = None
-        await interaction.response.edit_message(
-            content=f"✅ You bought **{item['name']}**! You have {cfg.fmt(balance)} left.", embed=self.page(), view=self)
-        try:
-            await interaction.channel.send(
-                f"🛍️ {self.member.mention} bought **{item['emoji'] or ''} {item['name']}** for {cfg.fmt(item['price'])}!",
-                allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            pass
-        await log_event(guild, f"🛍️ {self.member.mention} bought **{item['name']}** for {item['price']:,} {cfg.name}"
-                        + ("" if role else "\n(No role attached: hand this out yourself.)"), 0xB16BFF, self.member)
-
-
-@bot.tree.command(name="shop", description="Spend your points on roles and rewards")
-@app_commands.guild_only()
-async def shop_cmd(interaction: discord.Interaction):
-    view = ShopView(interaction.user)
-    await interaction.response.send_message(embed=view.page(), view=view, ephemeral=True)
-
-
-shop_manage = app_commands.Group(name="shop-manage", description="Set up the shop (admins and Points Managers)", guild_only=True)
-
-
-def is_emoji(text: str) -> bool:
-    """A normal emoji (like 💎) or a server emoji (<:name:123>)."""
-    if re.fullmatch(r"<a?:\w{2,32}:\d{15,25}>", text):
-        return True
-    return 0 < len(text) <= 12 and all(ord(c) >= 0x2000 for c in text)
-
-
-@shop_manage.command(name="add", description="Put something in the shop")
-@app_commands.describe(name="What it's called", price="How many points it costs", description="Optional explanation",
-                       emoji="Optional emoji", role="Optional: buying it gives this role",
-                       stock="Optional: how many can be bought (empty = unlimited)")
-async def shop_add(interaction: discord.Interaction, name: app_commands.Range[str, 1, 60], price: app_commands.Range[int, 1, 1_000_000],
-                   description: app_commands.Range[str, 1, 200] | None = None, emoji: app_commands.Range[str, 1, 64] | None = None,
-                   role: discord.Role | None = None, stock: app_commands.Range[int, 1, 10000] | None = None):
-    if not await require_manager(interaction):
-        return
-    if role:
-        problem = role_problem(interaction.guild, role)
-        if problem:
-            await interaction.response.send_message(problem, ephemeral=True)
-            return
-    if emoji and not is_emoji(emoji.strip()):  # a menu only accepts a real emoji; anything else would break /shop
-        await interaction.response.send_message(f"`{emoji}` isn't an emoji. Use one like 💎, or a server emoji.", ephemeral=True)
-        return
-    bot.db.add_shop_item(interaction.guild_id, name.strip(), price, description, emoji.strip() if emoji else None,
-                         role.id if role else None, stock)
-    cfg = bot.db.points_config(interaction.guild_id)
-    await interaction.response.send_message(f"✅ **{name}** is in the shop for {cfg.fmt(price)}. See it with `/shop`.", ephemeral=True)
-    await log_event(interaction.guild, f"🛍️ Added **{name}** to the shop for {price:,} {cfg.name}", 0xB16BFF, interaction.user)
-
-
-async def shop_item_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
-    items = bot.db.shop_items(interaction.guild_id)
-    return [app_commands.Choice(name=f"{i['name']} ({i['price']:,})"[:100], value=str(i["id"]))
-            for i in items if current.lower() in i["name"].lower()][:25]
-
-
-@shop_manage.command(name="remove", description="Take something out of the shop")
-@app_commands.autocomplete(item=shop_item_autocomplete)
-async def shop_remove(interaction: discord.Interaction, item: str):
-    if not await require_manager(interaction):
-        return
-    found = bot.db.shop_item(interaction.guild_id, int(item)) if item.isdigit() else None
-    if not found:
-        await interaction.response.send_message("I can't find that item. Pick one from the list.", ephemeral=True)
-        return
-    bot.db.remove_shop_item(interaction.guild_id, found["id"])
-    await interaction.response.send_message(f"🗑️ **{found['name']}** is out of the shop.", ephemeral=True)
-    await log_event(interaction.guild, f"🗑️ Removed **{found['name']}** from the shop", 0xB16BFF, interaction.user)
-
-
-@shop_manage.command(name="purchases", description="The last 15 things people bought")
-async def shop_purchases(interaction: discord.Interaction):
-    if not await require_manager(interaction):
-        return
-    rows = bot.db.purchases(interaction.guild_id)
-    if not rows:
-        await interaction.response.send_message("Nobody bought anything yet.", ephemeral=True)
-        return
-    lines = [f"<t:{int(r['created_at'])}:R>  <@{r['user_id']}> bought **{r['item_name']}** ({r['price']:,})" for r in rows]
-    await interaction.response.send_message(embed=discord.Embed(title="🧾 Recent purchases", description="\n".join(lines),
-                                                                color=0xB16BFF), ephemeral=True)
-
-
-bot.tree.add_command(shop_manage)
-
-
-# --------------------------------------------------------------------------- #
-# /owner: only for the bot's owner
-# --------------------------------------------------------------------------- #
-owner_group = app_commands.Group(name="owner", description="Bot owner tools", guild_only=True,
-                                 default_permissions=discord.Permissions(administrator=True))
-
-
 async def require_owner(interaction: discord.Interaction) -> bool:
     if await is_bot_owner(interaction.user):
         return True
@@ -2711,7 +1547,7 @@ async def owner_stats(interaction: discord.Interaction):
     embed.add_field(name="Database", value=f"{size:,.0f} KB")
     version = os.getenv("RAILWAY_GIT_COMMIT_SHA", "")[:7] or "local"
     embed.add_field(name="Version", value=f"`{version}` ({os.getenv('RAILWAY_ENVIRONMENT_NAME', 'not on Railway')})")
-    embed.add_field(name="All time", value=f"{stats['catches']:,} catches · {stats['points']:,} points given · "
+    embed.add_field(name="All time", value=f"{stats['catches']:,} catches · "
                                            f"{stats['players']:,} players · {stats['messages']:,} messages", inline=False)
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -2730,7 +1566,6 @@ async def owner_servers(interaction: discord.Interaction):
 
 @owner_group.command(name="reset", description="Wipe someone's data in this server")
 @app_commands.choices(what=[
-    app_commands.Choice(name="Points (balance and history)", value="points"),
     app_commands.Choice(name="Levels (XP)", value="levels"),
     app_commands.Choice(name="Catches", value="catches"),
     app_commands.Choice(name="Everything", value="everything"),
@@ -2742,7 +1577,6 @@ async def owner_reset(interaction: discord.Interaction, user: discord.Member, wh
     async def yes(i: discord.Interaction):
         bot.db.reset_user(i.guild_id, user.id, what.value)
         await i.edit_original_response(content=f"✅ Reset {what.name.lower()} for {user.mention}.")
-        await log_event(i.guild, f"🧹 Bot owner reset **{what.name.lower()}** for {user.mention}", 0xFF6B6B, i.user)
     await interaction.response.send_message(
         f"Reset **{what.name.lower()}** for {user.mention} in this server? This can't be undone.",
         view=ConfirmView(interaction.user.id, yes, "Reset"), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

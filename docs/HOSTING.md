@@ -13,7 +13,7 @@ The bot is deployed from GitHub repo `the1er/leashbot` (formerly `the1er/Dogbot`
 **Checking on it:** Railway → your bot's service → Deployments → *View logs*. A healthy start ends with `Logged in as …`.
 
 ## Beta: a separate test bot (set up 2026-12-04)
-Changes are tried out on a **second bot** first, so the real bot and everyone's real catches and points are never at risk.
+Changes are tried out on a **second bot** first, so the real bot and everyone's real catches and levels are never at risk.
 
 ```
 beta branch ──▶ Railway "beta" environment ──▶ Leashbot Beta ──▶ private test server
@@ -32,7 +32,7 @@ main branch ──▶ Railway "production"       ──▶ Leashbot      ──�
   - Scopes: tick only **`bot`** and **`applications.commands`**. Leave the rest, and *Redirects* above it, alone: those are for websites that log people in, not for bots.
   - Bot Permissions (appears after ticking `bot`): **View Channels**, **Send Messages**, **Embed Links**, **Read Message History**, **Manage Roles**. Together that's permissions number `268520448`, the same as the real bot.
   - Open the Generated URL and invite the bot **only to the private test server**.
-- In the test server: Server Settings → Roles, drag the beta bot's role above any role you want to use as a points reward.
+- In the test server: Server Settings → Roles, drag the beta bot's role above any role you want to use as a level reward.
 
 **2. The beta environment in Railway:**
 1. In the project, open the environment menu at the top → **New Environment** → name it `beta`. An empty environment is what we used: it starts with no service, which is safer than duplicating production (a copy would also copy the real bot's token).
@@ -74,9 +74,6 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | Collections reset after an update | No Railway Volume is attached | Add a Volume at `/data` |
 | Railway stops deploying after the GitHub repo was renamed | Railway lost track of the repo | Railway → service → Settings → Source: reconnect it to `the1er/leashbot` |
 | `/kennel` or `/dogdex` still show up, or say *"Unknown command"* | Discord remembers the old command names for a while | Use `/collection` and `/dex`. Press Ctrl+R in Discord; the old ones disappear by themselves. |
-| `/points rewards add` says *"I can't hand out …"*, or the log says `Missing Manage Roles` | The bot may not give that role | Server Settings → Roles: give the bot's role **Manage Roles** and drag it **above** the reward roles. (Or re-invite it with permissions `268520448`.) |
-| Reacting with ⭐ doesn't give a point | Reactions are off, a different emoji is set, or a rule blocks it (own message, daily limit, cooldown) | Check `/points config show`. Rule-breaking reactions are ignored without a message; `/points give` tells you why. |
-| `/points` doesn't show up, or shows old options | Discord hasn't refreshed the commands yet | Press Ctrl+R in Discord, wait a few minutes, or set `DEV_GUILD_ID` |
 | Everything happens twice (two spawns, double replies) | Two copies are running with the **same token** (beta and production, or your PC and Railway) | Each copy needs its own bot: beta uses the Leashbot Beta token only. Check `DISCORD_TOKEN` in each Railway environment. |
 | The beta bot runs old code, or the real bot got a beta change | An environment follows the wrong branch | Railway → that environment → service → Settings → Source: beta follows `beta`, production follows `main` |
 | Test catches show up in the real server, or the beta bot sees real data | Both environments share one Volume | Give the beta service its own Volume at `/data` |
@@ -94,12 +91,8 @@ Needs a `.env` file with `DISCORD_TOKEN=...`. Stop it with Ctrl+C.
 | *"This interaction failed"* on a menu or button | The bot was restarting, or took too long | Try again; if it keeps happening, check the Railway log for an error |
 | `/owner` says *"Only the bot's owner can use this"* | You're not the owner of the bot application in the Developer Portal | Add your Discord user ID to the `OWNER_IDS` variable in Railway (Discord: Settings → Advanced → Developer Mode, then right-click yourself → Copy User ID) |
 | `/owner` doesn't show up at all | It's hidden from people without Administrator in that server | Use it in a server where you're an admin |
-| The weekly recap never comes | No recap channel set, it isn't Monday (UTC) yet, or the bot can't post there | `/points config set recap_channel: #channel`, and check the bot may **Send Messages**, **Embed Links** and **Attach Files** there. `/points recap` posts one right away to test. |
-| Nothing appears in the log channel | No log channel set, or the bot can't post there | `/points config set log_channel: #channel`, and check the channel permissions |
-| Buying a role in `/shop` says *"I can't give that role right now"* | The bot lost Manage Roles, or the role is above the bot's role | Server Settings → Roles: drag the bot's role above it. Nobody loses points: nothing is bought. |
-| `/shop-manage add` says something *"isn't an emoji"* | The emoji option only takes a real emoji | Use one like 💎, or a server emoji, or leave it empty |
-| The bonus event is still shown after it ended | The bot checks every 10 minutes | Wait a few minutes, or use `/points bonus stop` |
-| Points pictures say *"The application did not respond"* | Drawing took too long, often right after a restart | Try again; if it keeps happening, check the Railway log |
+| `/points` or `/shop` still shows up, or says *"Unknown command"* | Discord remembers removed commands for a while | Press Ctrl+R in Discord, or use `/owner sync`. They disappear by themselves. |
+| `Missing Manage Roles` in the log | The bot may not give a level role | Server Settings → Roles: give the bot's role **Manage Roles** and drag it **above** the level roles |
 | `/customize` says a theme is 🔒 locked | Themes unlock at a level | See `/levels rewards list`. Admins can use `/levels set` for testing. |
 | Voice time stays at 0 | The bot can't see the voice channel, or people are in the AFK channel (which doesn't count) | Give the bot **View Channel** on the voice channels |
 | The 30-day chart or streak seems a day off | Days are counted in UTC | Normal: midnight UTC is 1:00 (winter) or 2:00 (summer) in the Netherlands |

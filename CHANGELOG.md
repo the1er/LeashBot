@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-07: points system taken out for now (on `beta`)
+- The whole points system is switched off: `/points`, `/shop`, `/shop-manage` and giving points by reacting with ⭐ are gone. It had become too big; it may come back later in a simpler form.
+- The code is saved on the GitHub branch **`backup/points`**, and all points data stays in the database (the bot just doesn't use it), so nothing is lost
+- The profile card shows **Total XP** where the points used to be
+- `/leaderboard` no longer has a points board; XP now only comes from chatting and catching
+- `/owner` stays (stats, servers, reset, sync); `/owner reset` no longer has a points option
+
 ## 2026-12-04: points get a makeover, shop, seasons and permissions (on `beta`)
 **New look**
 - `/points balance` is a **points card** picture: balance, rank, season badges, next reward role, received/given this week, all-time total and a 30-day chart

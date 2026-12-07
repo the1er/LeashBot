@@ -13,12 +13,12 @@ Wild animals show up in a channel of your Discord server. The first person to ty
 | `/stop` | Stops spawning in this server (admins only) |
 | `/forcespawn [animal] [tier]` | Spawns an animal right away (admins only, useful for testing) |
 | `/collection [user]` | An image of the animals you or someone else caught, and your Dex progress |
-| `/leaderboard [board]` | Top 10 by catches, levels, points, messages or voice time |
+| `/leaderboard [board]` | Top 10 by catches, levels, messages or voice time |
 | `/dex` | An image of every animal by tier, with spawn chances |
 | `/help` | Shows every command |
 
 ### Profiles and levels
-Everyone earns XP in the server by chatting, catching animals and receiving points, and levels up. The bot also counts messages and voice time (never message text). `/profile` opens your **hub**: the big card, with buttons to switch to the rank card or your collection, and to customize your card with drop-down menus.
+Everyone earns XP in the server by chatting and catching animals, and levels up. The bot also counts messages and voice time (never message text). `/profile` opens your **hub**: the big card, with buttons to switch to the rank card or your collection, and to customize your card with drop-down menus.
 
 ![Example profile card](docs/profile-example.png)
 
@@ -37,36 +37,8 @@ Everyone earns XP in the server by chatting, catching animals and receiving poin
 | `/levels rewards add` / `remove` | Gives a role automatically at a level (admins only) |
 | `/levels set` | Sets someone's level (admins only) |
 
-### Points
-Members can also give each other points for anything: helping out, winning a game, a good meme. Each server chooses what the points are called, and can spend them in a shop.
-
-![Example points card](docs/points-example.png)
-
-![Example points leaderboard](docs/podium-example.png)
-
-| Command | What it does |
-|---|---|
-| `/points give @user [amount] [reason]` | Gives someone points (or react to their message with ⭐) |
-| `/points balance [user]` | The points card: balance, rank, badges, next reward, last 30 days |
-| `/points leaderboard [period]` | A podium with the top 3 and places 4–10: this season, or the last 7 / 30 days |
-| `/points history [user]` | A timeline of the last 10 changes |
-| `/shop` | Spend points on roles and rewards |
-| `/points season info` | The current season and past winners |
-| `/points rewards list` | Roles you get automatically at a number of points |
-
-**Admins and Points Managers** (a role admins choose):
-
-| Command | What it does |
-|---|---|
-| `/points add` / `/points remove` | Adjusts someone's points |
-| `/shop-manage add` / `remove` / `purchases` | Fills the shop and shows what people bought |
-| `/points bonus start` / `stop` | A 2x or 3x points event for a few hours |
-| `/points season end` | Saves the top 3 (they get a badge) and resets everyone to 0 |
-| `/points recap` | Posts the weekly recap right now |
-
-**Admins only:** `/points config show` / `set` (name, emoji, limits, who can give, reactions, manager role, log channel, weekly recap, monthly seasons) and `/points rewards add` / `remove`.
-
-**Bot owner only:** `/owner stats`, `/owner servers`, `/owner reset`, `/owner sync`.
+### Bot owner
+Only for the owner of the bot: `/owner stats`, `/owner servers`, `/owner reset`, `/owner sync`.
 
 ### Animals
 | Tier | Chance | Animals |
@@ -89,7 +61,7 @@ To add an animal, see [How it works](docs/HOW-IT-WORKS.md).
 3. On the same tab, turn on **Message Content Intent**. The bot needs it to read `woof`.
 4. Go to **OAuth2 → URL Generator**:
    - Scopes: `bot` and `applications.commands`
-   - Bot permissions: `Send Messages`, `Embed Links`, `Read Message History`, `View Channels`, and `Manage Roles` (only needed for points reward roles)
+   - Bot permissions: `Send Messages`, `Embed Links`, `Read Message History`, `View Channels`, and `Manage Roles` (only needed for level roles)
 5. Open the generated URL and invite the bot to your server.
 
 ## 2. Run it on your computer
@@ -124,6 +96,6 @@ docker run -d --name leashbot --restart unless-stopped --env-file .env -v leashb
 - Catch cooldowns, or a "wrong word" penalty
 - Achievements (catch your first Secret, catch an animal in under 1 second…)
 - Trading or gifting animals between players
-- Treats or a shop that spends points to raise rare spawn odds
+- Treats that raise rare spawn odds
 - More species (birds, foxes…) with their own catch word
-- Points: a shop to spend them on, small points for being active in chat, and a weekly "top of the week" announcement
+- The points system again (on the `backup/points` branch): giving points, a shop, seasons and a weekly recap
